@@ -880,6 +880,12 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
             .stereoGlasses = stereoGlasses,
         };
         restoreSplitEyePanel(output, modeline, existingData.automaticMode, existingData.mode, existingData.transmissionSize, *changeset);
+        // An output that has no colour profile source of its own yet starts on the colours its EDID declares, when they
+        // are real colours (the base block's chromaticity, not the default colorimetry KWin puts in their place); a
+        // source the person or an earlier generation saved is kept.
+        if (!existingData.colorProfileSource && (output->capabilities() & BackendOutput::Capability::BuiltInColorProfile) && output->edid().hasDeclaredColorimetry()) {
+            changeset->colorProfileSource = BackendOutput::ColorProfileSource::EDID;
+        }
         if (setupState) {
             priority = std::max(setupState->priority + 1, priority);
         } else {
