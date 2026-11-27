@@ -137,6 +137,17 @@ public:
         // one eye per refresh of the base timing, alternating; twins of 2D modes at 100 Hz or more
         Stereo3DSequentialLeftFirst = 0x40000,
         Stereo3DSequentialRightFirst = 0x80000,
+        // the other HDMI 1.4a 3D structures (Appendix H): the eyes field by field and line by
+        // line, and the left eye's picture with its depth, alone or with graphics and their depth
+        Stereo3DFieldAlternative = 0x100000,
+        Stereo3DLineAlternative = 0x200000,
+        Stereo3DLDepth = 0x400000,
+        Stereo3DLDepthGraphics = 0x800000,
+        // DisplayPort's own frame sequential stereo: the kernel sends one eye per frame of the
+        // mode's 2D timing, left eye first, and tells the display which eye each frame carries;
+        // a display 3D mode when the display declares it, else a twin of a 2D mode at 100 Hz or more
+        Stereo3DSequentialDisplayPort = 0x1000000,
+        Interlaced = 0x2000000,
     };
     Q_DECLARE_FLAGS(Flags, Flag)
 
@@ -153,7 +164,12 @@ public:
         | Flag::Stereo3DCheckerboardLeftFirst
         | Flag::Stereo3DCheckerboardRightFirst
         | Flag::Stereo3DSequentialLeftFirst
-        | Flag::Stereo3DSequentialRightFirst;
+        | Flag::Stereo3DSequentialRightFirst
+        | Flag::Stereo3DFieldAlternative
+        | Flag::Stereo3DLineAlternative
+        | Flag::Stereo3DLDepth
+        | Flag::Stereo3DLDepthGraphics
+        | Flag::Stereo3DSequentialDisplayPort;
 
     OutputModeline();
     OutputModeline(const QSize &size, uint32_t refreshRate, Flags flags = {});
@@ -164,6 +180,7 @@ public:
     bool isEmpty() const;
     QSize size() const;
     uint32_t refreshRate() const;
+    QString name() const;
     Flags flags() const;
 
     std::shared_ptr<OutputMode> match(const QList<std::shared_ptr<OutputMode>> &modes) const;
@@ -177,6 +194,13 @@ private:
     Flags m_flags;
 };
 
+/**
+ * Whether a 2D mode is two eyes wide, as the side by side mode of USB-C 3D glasses is (3840x1080:
+ * the left half to the left eye, the right half to the right eye). Each half then has the aspect
+ * ratio of an ordinary picture, 4:3 to 18:9; an ultrawide 21:9 mode is not two eyes wide.
+ */
+KWIN_EXPORT bool isTwoEyesWide(const QSize &size);
+
 class KWIN_EXPORT OutputMode
 {
 public:
@@ -185,6 +209,7 @@ public:
 
     QSize size() const;
     uint32_t refreshRate() const;
+    QString name() const;
     OutputModeline::Flags flags() const;
     OutputModeline modeline() const;
 
@@ -215,6 +240,40 @@ enum class Ized3dMode {
 enum class Ized3dTransfer {
     Linear,
     Encoded,
+};
+
+/**
+ * How a side by side (full) 3D mode is timed: with the whole line doubled, blanking included,
+ * as HDMI 1.4a, Appendix H, Figure H-4 does, or with the 2D horizontal blanking kept, as
+ * NVIDIA's driver does. The picture is the same; the signal and the pixel clock differ.
+ */
+enum class SideBySideFullTiming {
+    WholeLineDoubled,
+    BlankingKept,
+};
+
+/**
+ * What the depth picture of a picture and depth 3D mode (L + depth, L + depth + graphics +
+ * graphics-depth) shows: everything at the screen's depth, the desktop's depth levels with
+ * 3D content at the level of its window, or the desktop's levels and the depth of 3D content
+ * estimated from its two views.
+ */
+enum class StereoDepthSource {
+    Flat,
+    Desktop,
+    DesktopAndContent,
+};
+
+/**
+ * The pictures of the HDMI 1.4a picture and depth structures, in the order they are sent: the
+ * left eye's picture and its depth (L + depth, Appendix H, Figure H-5), then graphics and
+ * their depth (L + depth + graphics + graphics-depth, Figure H-6).
+ */
+enum class StereoPlane {
+    Picture,
+    Depth,
+    Graphics,
+    GraphicsDepth,
 };
 
 enum class StereoPairRole {
@@ -523,6 +582,7 @@ Q_SIGNALS:
 protected:
     BackendOutput *const m_backendOutput;
     int m_refCount = 1;
+    bool m_stereoReplicas = false;
 
     // only Workspace is meant to change these properties
     friend class Workspace;

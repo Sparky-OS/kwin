@@ -17,6 +17,7 @@ class BackendOutput;
 class FilteredSceneView;
 class ItemTreeView;
 class LogicalOutput;
+class RenderTarget;
 class ScreencastLayer;
 
 class OutputScreenCastSource : public ScreenCastSource
@@ -48,6 +49,7 @@ public:
 
 private:
     Region renderStereo(GLFramebuffer *target);
+    bool copyStereoEyes(const RenderTarget &target, GLFramebuffer *streamTarget);
     BackendOutput *backendOutput() const;
     RectF captureViewport() const;
     qreal renderScale() const;

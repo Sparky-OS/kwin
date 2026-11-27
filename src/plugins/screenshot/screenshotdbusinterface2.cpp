@@ -12,7 +12,6 @@
 #include "screenshot2adaptor.h"
 #include "screenshotlogging.h"
 #include "utils/filedescriptor.h"
-#include "utils/serviceutils.h"
 #include "window.h"
 #include "workspace.h"
 
@@ -55,7 +54,7 @@ public:
         }
 
         QFile file;
-        if (!file.open(m_fileDescriptor.get(), QIODevice::WriteOnly)) {
+        if (!file.open(m_fileDescriptor.get(), QIODevice::WriteOnly | QIODevice::Unbuffered)) {
             qCWarning(KWIN_SCREENSHOT) << Q_FUNC_INFO << "failed to open pipe:" << file.errorString();
             return;
         }
@@ -145,8 +144,6 @@ static const QString s_dbusServiceName = QStringLiteral("org.kde.KWin.ScreenShot
 static const QString s_dbusInterface = QStringLiteral("org.kde.KWin.ScreenShot2");
 static const QString s_dbusObjectPath = QStringLiteral("/org/kde/KWin/ScreenShot2");
 
-static const QString s_errorNotAuthorized = QStringLiteral("org.kde.KWin.ScreenShot2.Error.NoAuthorized");
-static const QString s_errorNotAuthorizedMessage = QStringLiteral("The process is not authorized to take a screenshot");
 static const QString s_errorCancelled = QStringLiteral("org.kde.KWin.ScreenShot2.Error.Cancelled");
 static const QString s_errorCancelledMessage = QStringLiteral("Screenshot got cancelled");
 static const QString s_errorInvalidWindow = QStringLiteral("org.kde.KWin.ScreenShot2.Error.InvalidWindow");
@@ -226,7 +223,7 @@ ScreenShotDBusInterface2::~ScreenShotDBusInterface2()
 
 int ScreenShotDBusInterface2::version() const
 {
-    return 6;
+    return 7;
 }
 
 std::optional<pid_t> ScreenShotDBusInterface2::determineCallerPid() const
@@ -242,30 +239,9 @@ std::optional<pid_t> ScreenShotDBusInterface2::determineCallerPid() const
     }
 }
 
-bool ScreenShotDBusInterface2::checkPermissions(std::optional<pid_t> pid) const
-{
-    static bool permissionCheckDisabled = qEnvironmentVariableIntValue("KWIN_SCREENSHOT_NO_PERMISSION_CHECKS") == 1;
-    if (permissionCheckDisabled) {
-        return true;
-    }
-    if (!pid.has_value()) {
-        return false;
-    }
-    const auto interfaces = KWin::fetchRestrictedDBusInterfacesFromPid(*pid);
-    if (!interfaces.contains(s_dbusInterface)) {
-        sendErrorReply(s_errorNotAuthorized, s_errorNotAuthorizedMessage);
-        return false;
-    }
-    return true;
-}
-
 QVariantMap ScreenShotDBusInterface2::CaptureActiveWindow(const QVariantMap &options,
                                                           QDBusUnixFileDescriptor pipe)
 {
-    if (!checkPermissions(determineCallerPid())) {
-        return QVariantMap();
-    }
-
     Window *window = workspace()->activeWindow();
     if (!window) {
         sendErrorReply(s_errorNoActiveWindow, s_errorNoActiveWindowMessage);
@@ -289,10 +265,6 @@ QVariantMap ScreenShotDBusInterface2::CaptureWindow(const QString &handle,
                                                     const QVariantMap &options,
                                                     QDBusUnixFileDescriptor pipe)
 {
-    if (!checkPermissions(determineCallerPid())) {
-        return QVariantMap();
-    }
-
     Window *window = workspace()->findWindow(QUuid(handle));
     if (!window) {
         sendErrorReply(s_errorInvalidWindow, s_errorInvalidWindowMessage);
@@ -317,9 +289,6 @@ QVariantMap ScreenShotDBusInterface2::CaptureArea(int x, int y, int width, int h
                                                   QDBusUnixFileDescriptor pipe)
 {
     const auto pid = determineCallerPid();
-    if (!checkPermissions(pid)) {
-        return QVariantMap();
-    }
 
     const Rect area(x, y, width, height);
     if (area.isEmpty()) {
@@ -345,9 +314,6 @@ QVariantMap ScreenShotDBusInterface2::CaptureScreen(const QString &name,
                                                     QDBusUnixFileDescriptor pipe)
 {
     const auto pid = determineCallerPid();
-    if (!checkPermissions(pid)) {
-        return QVariantMap();
-    }
 
     LogicalOutput *screen = workspace()->findOutput(name);
     if (!screen) {
@@ -372,9 +338,6 @@ QVariantMap ScreenShotDBusInterface2::CaptureActiveScreen(const QVariantMap &opt
                                                           QDBusUnixFileDescriptor pipe)
 {
     const auto pid = determineCallerPid();
-    if (!checkPermissions(pid)) {
-        return QVariantMap();
-    }
 
     LogicalOutput *screen = workspace()->activeOutput();
     if (!screen) {
@@ -452,9 +415,6 @@ QVariantMap ScreenShotDBusInterface2::CaptureInteractive(uint kind,
 QVariantMap ScreenShotDBusInterface2::CaptureWorkspace(const QVariantMap &options, QDBusUnixFileDescriptor pipe)
 {
     const auto pid = determineCallerPid();
-    if (!checkPermissions(pid)) {
-        return QVariantMap();
-    }
 
     const int fileDescriptor = fcntl(pipe.fileDescriptor(), F_DUPFD_CLOEXEC, 0);
     if (fileDescriptor == -1) {
@@ -476,6 +436,7 @@ void ScreenShotDBusInterface2::takeScreenShot(LogicalOutput *screen, ScreenShotF
         sink->flush(*result, QVariantMap{
                                  {QStringLiteral("screen"), screen->name()},
                                  {QStringLiteral("stereo"), screenShotIsStereo(screen)},
+                                 {QStringLiteral("stereoOutput"), screen->hasStereoEyes()},
                              });
     } else {
         sink->cancel();
@@ -489,6 +450,7 @@ void ScreenShotDBusInterface2::takeScreenShot(const Rect &area, ScreenShotFlags 
     if (const auto result = m_effect->takeScreenShot(area, flags, pid)) {
         sink->flush(*result, QVariantMap{
                                  {QStringLiteral("stereo"), screenShotIsStereo(area)},
+                                 {QStringLiteral("stereoOutput"), screenShotHasStereoOutput(area)},
                              });
     } else {
         sink->cancel();
@@ -500,9 +462,14 @@ void ScreenShotDBusInterface2::takeScreenShotWorkspace(ScreenShotFlags flags,
                                                        ScreenShotSinkPipe2 *sink,
                                                        std::optional<pid_t> pid)
 {
-    if (const auto result = m_effect->takeScreenShotWorkspace(flags, pid)) {
+    const bool stereoOutput = std::ranges::any_of(workspace()->outputs(), [](LogicalOutput *output) {
+        return output->hasStereoEyes();
+    });
+    const auto result = stereoOutput ? m_effect->takeStereoScreenShotWorkspace(flags, pid) : m_effect->takeScreenShotWorkspace(flags, pid);
+    if (result) {
         sink->flush(*result, QVariantMap{
-                                 {QStringLiteral("stereo"), false},
+                                 {QStringLiteral("stereo"), stereoOutput},
+                                 {QStringLiteral("stereoOutput"), stereoOutput},
                              });
     } else {
         sink->cancel();
@@ -517,6 +484,7 @@ void ScreenShotDBusInterface2::takeScreenShot(Window *window, ScreenShotFlags fl
         sink->flush(*result, QVariantMap{
                                  {QStringLiteral("windowId"), window->internalId().toString()},
                                  {QStringLiteral("stereo"), screenShotIsStereo(window)},
+                                 {QStringLiteral("stereoOutput"), screenShotHasStereoOutput(window)},
                              });
     } else {
         sink->cancel();

@@ -40,6 +40,10 @@
 #include "wayland/surface.h"
 #include "wayland_server.h"
 #include "workspace.h"
+#if KWIN_BUILD_X11
+#include "x11stereochildren.h"
+#include "x11window.h"
+#endif
 
 #include <KDecoration3/DecoratedWindow>
 #include <KDecoration3/Decoration>
@@ -4749,12 +4753,20 @@ StereoContent Window::stereoContent() const
 
 bool Window::holdsStereoContent() const
 {
-    bool stereo = m_stereoContent != StereoContentNone;
+    // a pair the program marks as the desktop's own depth, its elements drawn once per eye, is not
+    // stereo content (kde_stereo_depth_v1.set_desktop_depth)
+    bool stereo = m_stereoContent != StereoContentNone && !(m_surface && m_surface->isStereoDesktopDepth());
     if (m_surface) {
         m_surface->traverseTree([&stereo](SurfaceInterface *surface) {
-            stereo = stereo || surface->stereoContent() != StereoContentNone;
+            stereo = stereo || (surface->stereoContent() != StereoContentNone && !surface->isStereoDesktopDepth());
         });
     }
+#if KWIN_BUILD_X11
+    // an X11 child window's surface is not a subsurface of the window's own
+    if (const auto x11Window = qobject_cast<const X11Window *>(this)) {
+        stereo = stereo || (x11Window->stereoChildren() && x11Window->stereoChildren()->holdsStereoContent());
+    }
+#endif
     return stereo;
 }
 

@@ -8,6 +8,7 @@
 */
 #pragma once
 
+#include "core/stereodepthcoding.h"
 #include "drm_abstract_output.h"
 #include "drm_object.h"
 #include "drm_plane.h"
@@ -75,9 +76,19 @@ public:
      * any output; StereoLayout::None for 2D. The desktop is drawn into both eyes
      * (EglGbmLayerSurface).
      */
+    /**
+     * How the depth of the current picture and depth mode is coded, none for other modes.
+     */
+    std::optional<StereoDepthCoding> stereoDepthCoding() const;
     StereoLayout activeStereoLayout() const;
     bool hasStereoEyes() const override;
     bool frameSequentialNeedsNewFrame() const override;
+    /**
+     * How many frames the render loop may have pending in @p layout: two with atomic modesetting
+     * (triple buffering), one in KWin's own frame sequential layouts, where every frame is for
+     * the refresh right after the last one.
+     */
+    uint32_t maxPendingFrames(StereoLayout layout) const;
     StereoEye stereoPairEye() const;
     OutputTransform stereoPairTransform() const;
     void setSharedPrimaryBuffer(const std::shared_ptr<DrmFramebuffer> &buffer);
@@ -97,6 +108,7 @@ private:
     void updateInformation();
     void unsetBrightnessDevice() override;
     void updateBrightness(double newBrightness, double newArtificialHdrHeadroom, double newDimming);
+    std::optional<StereoDepthCoding> stereoDepthCoding(const State &state) const;
     void maybeScheduleRepaints(const State &next);
     std::optional<uint32_t> decideAutomaticBpcLimit() const;
     void refreshModes(State *nextState) const;

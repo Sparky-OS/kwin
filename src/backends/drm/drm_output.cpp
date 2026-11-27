@@ -48,9 +48,7 @@ DrmOutput::DrmOutput(const std::shared_ptr<DrmConnector> &conn, DrmPipeline *pip
     , m_connector(conn)
 {
     m_pipeline->setOutput(this);
-    if (m_gpu->atomicModeSetting() && !s_disableTripleBuffering.value_or(false)) {
-        m_renderLoop->setMaxPendingFrameCount(2);
-    }
+    m_renderLoop->setMaxPendingFrameCount(maxPendingFrames(StereoLayout::None));
 
     const Edid *edid = m_connector->edid();
     setInformation(Information{
@@ -117,7 +115,22 @@ bool DrmOutput::shouldDisableNonPrimaryPlanes() const
     // In 3D every plane would reach only one eye, so only the primary plane is used and
     // the cursor is drawn into the desktop, which goes to both
     return m_desiredPresentationMode == PresentationMode::Async || m_desiredPresentationMode == PresentationMode::AdaptiveAsync
-        || activeStereoLayout() != StereoLayout::None;
+        || activeStereoLayout() != StereoLayout::None || replicatesEyes();
+}
+
+std::optional<StereoDepthCoding> DrmOutput::stereoDepthCoding(const State &state) const
+{
+    const auto mode = std::static_pointer_cast<DrmConnectorMode>(state.currentMode);
+    if (!mode || !isPictureAndDepth(stereoLayoutForMode(mode->flags()))) {
+        return std::nullopt;
+    }
+    const drmModeModeInfo *info = mode->nativeMode();
+    return StereoDepthCoding(QSize(info->hdisplay, info->vdisplay), m_connector->physicalSize(), state.stereoViewingDistance);
+}
+
+std::optional<StereoDepthCoding> DrmOutput::stereoDepthCoding() const
+{
+    return stereoDepthCoding(m_state);
 }
 
 StereoLayout DrmOutput::activeStereoLayout() const
@@ -158,6 +171,19 @@ void DrmOutput::setSharedPrimaryBuffer(const std::shared_ptr<DrmFramebuffer> &bu
 bool DrmOutput::frameSequentialNeedsNewFrame() const
 {
     return m_pipeline->frameSequentialNeedsNewFrame();
+}
+
+uint32_t DrmOutput::maxPendingFrames(StereoLayout layout) const
+{
+    // KWin's own frame sequential twins commit on every refresh, each time for the refresh right
+    // after the last one, and a held pair is re-committed with nothing rendered for it. A frame
+    // queued ahead (triple buffering, when rendering is predicted to take longer than a refresh)
+    // lands two refreshes after the last one with the eye that was due on the first: then a commit
+    // lands only on every second refresh, and every one of them shows the same eye
+    if (isFrameSequential(layout)) {
+        return 1;
+    }
+    return m_gpu->atomicModeSetting() && !s_disableTripleBuffering.value_or(false) ? 2 : 1;
 }
 
 bool DrmOutput::presentAsync(OutputLayer *layer, std::optional<std::chrono::nanoseconds> allowedVrrDelay)
@@ -253,7 +279,7 @@ static const bool s_allowColorspaceNVidia = qEnvironmentVariableIntValue("KWIN_D
 
 BackendOutput::Capabilities DrmOutput::computeCapabilities() const
 {
-    Capabilities capabilities = Capability::Ized3dOptions | Capability::StereoSwapEyes | Capability::VirtualStereo | Capability::Dpms | Capability::IccProfile | Capability::CustomModes | Capability::HdrIccProfile;
+    Capabilities capabilities = Capability::Ized3dOptions | Capability::StereoSwapEyes | Capability::VirtualStereo | Capability::StereoGlasses | Capability::Dpms | Capability::IccProfile | Capability::CustomModes | Capability::HdrIccProfile;
     if (m_connector->overscan.isValid() || m_connector->underscan.isValid()) {
         capabilities |= Capability::Overscan;
     }
@@ -310,6 +336,15 @@ BackendOutput::Capabilities DrmOutput::computeCapabilities() const
     if (m_connector->abmLevel.isValid()) {
         capabilities |= Capability::AbmLevel;
     }
+    if (m_connector->sideBySideFullTiming.isValid()) {
+        capabilities |= Capability::SideBySideFullTiming;
+    }
+    const auto modes = m_connector->modes();
+    if (std::ranges::any_of(modes, [](const auto &mode) {
+        return isPictureAndDepth(stereoLayoutForMode(mode->flags()));
+    })) {
+        capabilities |= Capability::StereoDepth;
+    }
     return capabilities;
 }
 
@@ -319,6 +354,15 @@ void DrmOutput::updateInformation()
     // so limit the changes to what's verified to work
     const Edid *edid = m_connector->edid();
     Information nextInfo = m_information;
+    // USB-C 3D glasses re-announce themselves with another EDID when their mode is switched, the cable
+    // in: the output keeps its connector and takes the display the EDID now describes
+    nextInfo.manufacturer = edid->manufacturerString();
+    nextInfo.model = m_connector->modelName();
+    nextInfo.serialNumber = edid->serialNumber();
+    nextInfo.eisaId = edid->eisaId();
+    nextInfo.physicalSize = m_connector->physicalSize();
+    nextInfo.edid = *edid;
+    nextInfo.minVrrRefreshRateHz = edid->minVrrRefreshRateHz();
     nextInfo.capabilities = computeCapabilities();
     nextInfo.maxPeakBrightness = edid->desiredMaxLuminance();
     nextInfo.maxAverageBrightness = edid->desiredMaxFrameAverageLuminance();
@@ -339,6 +383,8 @@ bool DrmOutput::testPresentation(const std::shared_ptr<OutputFrame> &frame)
         // The legacy page-flip API cannot crop the side-by-side framebuffer.
         return false;
     }
+    // a pair is shown over two refreshes, so it is never torn or held for a variable refresh
+    const bool vsyncOnly = frameSequential || isDisplayPortFrameSequential(activeStereoLayout());
     const auto layers = m_pipeline->layers();
     const bool nonPrimaryEnabled = std::ranges::any_of(layers, [](OutputLayer *layer) {
         return layer->isEnabled() && layer->type() != OutputLayerType::Primary;
@@ -353,7 +399,7 @@ bool DrmOutput::testPresentation(const std::shared_ptr<OutputFrame> &frame)
         // so testing again isn't super useful
         return true;
     }
-    m_pipeline->setPresentationMode(frameSequential ? PresentationMode::VSync : frame->presentationMode());
+    m_pipeline->setPresentationMode(vsyncOnly ? PresentationMode::VSync : frame->presentationMode());
     if (nonPrimaryEnabled) {
         // the cursor plane needs to be disabled before we enable tearing; see DrmOutput::presentAsync
         if (frame->presentationMode() == PresentationMode::AdaptiveAsync) {
@@ -599,6 +645,7 @@ bool DrmOutput::queueChanges(const std::shared_ptr<OutputChangeSet> &props)
     m_nextState->rgbRange = props->rgbRange.value_or(m_state.rgbRange);
     m_nextState->anaglyph = props->anaglyph.value_or(m_state.anaglyph);
     m_nextState->otherStereoFormats = props->otherStereoFormats.value_or(m_state.otherStereoFormats);
+    m_nextState->stereoGlasses = props->stereoGlasses.value_or(m_state.stereoGlasses);
     m_nextState->highDynamicRange = props->highDynamicRange.value_or(m_state.highDynamicRange);
     m_nextState->referenceLuminance = props->referenceLuminance.value_or(m_state.referenceLuminance);
     m_nextState->wideColorGamut = props->wideColorGamut.value_or(m_state.wideColorGamut);
@@ -632,6 +679,9 @@ bool DrmOutput::queueChanges(const std::shared_ptr<OutputChangeSet> &props)
     m_nextState->stereoSwapEyes = props->stereoSwapEyes.value_or(m_state.stereoSwapEyes);
     m_nextState->ized3dMode = props->ized3dMode.value_or(m_state.ized3dMode);
     m_nextState->ized3dTransfer = props->ized3dTransfer.value_or(m_state.ized3dTransfer);
+    m_nextState->sideBySideFullTiming = props->sideBySideFullTiming.value_or(m_state.sideBySideFullTiming);
+    m_nextState->stereoDepthSource = props->stereoDepthSource.value_or(m_state.stereoDepthSource);
+    m_nextState->stereoViewingDistance = props->stereoViewingDistance.value_or(m_state.stereoViewingDistance);
     m_nextState->detectedDdcCi = props->detectedDdcCi.value_or(m_state.detectedDdcCi);
     m_nextState->allowDdcCi = props->allowDdcCi.value_or(m_state.allowDdcCi);
     if (m_nextState->allowSdrSoftwareBrightness != m_state.allowSdrSoftwareBrightness) {
@@ -698,6 +748,9 @@ bool DrmOutput::queueChanges(const std::shared_ptr<OutputChangeSet> &props)
         m_pipeline->setMaxBpc(decideAutomaticBpcLimit().value_or(tradeoff == ColorPowerTradeoff::PreferAccuracy ? 16 : 10));
     }
 
+    m_pipeline->setSideBySideFullTiming(m_nextState->sideBySideFullTiming);
+    m_pipeline->setStereoDepthCoding(stereoDepthCoding(*m_nextState));
+
     if (m_nextState->colorProfileSource != ColorProfileSource::ICC || (bt2020 && !hdr)) {
         m_pipeline->setIccProfile(nullptr);
     } else if (hdr) {
@@ -723,6 +776,10 @@ void DrmOutput::applyQueuedChanges(const std::shared_ptr<OutputChangeSet> &props
     maybeScheduleRepaints(*m_nextState);
     const bool nextOff = m_nextState->dpmsMode != DpmsMode::On;
     const bool currentOff = m_state.dpmsMode != DpmsMode::On;
+    if (m_nextState->stereoPartner != m_state.stereoPartner || m_nextState->stereoPairMode != m_state.stereoPairMode
+        || m_nextState->enabled != m_state.enabled || nextOff != currentOff) {
+        m_gpu->releaseStereoPair(this);
+    }
     if (nextOff != currentOff) {
         if (m_nextState->dpmsMode == DpmsMode::On) {
             m_renderLoop->uninhibit();
@@ -749,7 +806,7 @@ void DrmOutput::applyQueuedChanges(const std::shared_ptr<OutputChangeSet> &props
         m_gpu->maybeModeset(nullptr, nullptr);
     }
 
-    m_renderLoop->setRefreshRate(refreshRate());
+    m_renderLoop->setRefreshRate(stereoPresentationRate(refreshRate(), activeStereoLayout()));
 
     if (m_state.brightnessDevice && m_state.highDynamicRange && isInternal()) {
         // This is usually not necessary with external monitors, as they default to 100% in HDR mode on their own,
@@ -919,7 +976,8 @@ void DrmOutput::maybeScheduleRepaints(const State &next)
     // TODO move the output layers to BackendOutput, and have it take care of this when updating State
     if (next.blendingColor != m_state.blendingColor || next.layerBlendingColor != m_state.layerBlendingColor
         || next.stereoSwapEyes != m_state.stereoSwapEyes
-        || next.ized3dMode != m_state.ized3dMode || next.ized3dTransfer != m_state.ized3dTransfer) {
+        || next.ized3dMode != m_state.ized3dMode || next.ized3dTransfer != m_state.ized3dTransfer
+        || next.stereoDepthSource != m_state.stereoDepthSource || next.stereoViewingDistance != m_state.stereoViewingDistance) {
         const auto layers = m_pipeline->layers();
         for (const auto &layer : layers) {
             layer->addDeviceRepaint(Region::infinite());

@@ -65,6 +65,8 @@
 #include "effect/effecthandler.h"
 #include "opengl/eglbackend.h"
 #include "opengl/eglcontext.h"
+#include "opengl/glframebuffer.h"
+#include "opengl/gltexture.h"
 #include "options.h"
 #include "scene/backgroundeffectitem.h"
 #include "scene/decorationitem.h"
@@ -73,6 +75,7 @@
 #include "scene/rootitem.h"
 #include "scene/shadowitem.h"
 #include "scene/stereodepth.h"
+#include "scene/stereodepthestimator.h"
 #include "scene/surfaceitem.h"
 #include "scene/windowitem.h"
 #include "utils/envvar.h"
@@ -559,6 +562,8 @@ void WorkspaceScene::prePaint(SceneView *delegate, OutputFrame *frame)
     m_paintContext.mask = prePaintData.mask;
     m_paintContext.phase2Data.clear();
 
+    updateStereoDepth();
+
     if (m_paintContext.mask & (PAINT_SCREEN_TRANSFORMED | PAINT_SCREEN_WITH_TRANSFORMED_WINDOWS)) {
         preparePaintGenericScreen();
     } else {
@@ -619,12 +624,43 @@ void WorkspaceScene::preparePaintGenericScreen()
             .deviceRegion = Region::infinite(),
             .deviceOpaque = Region{},
             .mask = data.mask,
+            .transformedByEffect = bool(data.mask & PAINT_WINDOW_TRANSFORMED),
         });
     }
 }
 
+// Where a wallpaper whose copies are @a parallax pixels apart is drawn, in device pixels: the place of
+// its window without the columns either eye's copy leaves open, cut from both sides in both eyes
+static Region wallpaperPlace(const RenderViewport &viewport, const Window *window, int parallax)
+{
+    const int cut = StereoDepth::wallpaperCut(parallax);
+    return Region(viewport.mapToDeviceCoordinatesAligned(window->frameGeometry()).adjusted(cut, 0, -cut, 0));
+}
+
+// The wallpaper of the lock screen: the surfaces the greeter places below its own, as the layer of a
+// stereo wallpaper is. A wallpaper is a wallpaper on the lock screen too, at the desktop's level,
+// while the greeter's own surface, its clock and password field, stays at the screen's level.
+static QList<Item *> lockScreenWallpaper(const WindowItem *item)
+{
+    QList<Item *> parts;
+    if (!item->window()->isLockScreen() || !item->surfaceItem()) {
+        return parts;
+    }
+    const QList<Item *> children = item->surfaceItem()->sortedChildItems();
+    for (Item *child : children) {
+        if (child->z() >= 0) {
+            break;
+        }
+        parts.append(child);
+    }
+    return parts;
+}
+
 static void addOpaqueRegionRecursive(SceneView *view, Item *item, const std::optional<ClipCorner> &parentCorner, Region &ret)
 {
+    if (!item->isVisible()) {
+        return;
+    }
     const std::optional<ClipCorner> corner = calculateClipCorner(item, parentCorner);
     RegionF opaque = item->opaque();
     if (corner.has_value()) {
@@ -640,6 +676,29 @@ static void addOpaqueRegionRecursive(SceneView *view, Item *item, const std::opt
     }
 }
 
+// The part of an item tree's opaque region that replaces whatever the render target holds: the
+// surfaces whose buffers have no alpha channel, drawn without blending, at full opacity and not cut
+// by a rounded corner
+static void addSolidRegionRecursive(SceneView *view, Item *item, const std::optional<ClipCorner> &parentCorner, qreal parentOpacity, Region &ret)
+{
+    if (!item->explicitVisible() || !view->shouldRenderItem(item)) {
+        return;
+    }
+    const std::optional<ClipCorner> corner = calculateClipCorner(item, parentCorner);
+    const qreal opacity = parentOpacity * item->opacity();
+    const auto surfaceItem = qobject_cast<SurfaceItem *>(item);
+    if (surfaceItem && !surfaceItem->hasAlphaChannel() && !corner.has_value() && opacity == 1.0) {
+        const Rect deviceRect = snapToPixelGrid(view->mapToDeviceCoordinates(item->mapToView(item->rect(), view)));
+        for (const RectF &rect : item->opaque().rects()) {
+            ret |= snapToPixelGrid(view->mapToDeviceCoordinates(item->mapToView(rect, view))) & deviceRect;
+        }
+    }
+    const auto children = item->childItems();
+    for (Item *child : children) {
+        addSolidRegionRecursive(view, child, corner, opacity, ret);
+    }
+}
+
 void WorkspaceScene::preparePaintSimpleScreen()
 {
     for (WindowItem *windowItem : std::as_const(stacking_order)) {
@@ -648,9 +707,11 @@ void WorkspaceScene::preparePaintSimpleScreen()
         data.mask = m_paintContext.mask;
 
         effects->prePaintWindow(painted_delegate, windowItem->effectWindow(), data);
+        const bool transformedByEffect = data.mask & PAINT_WINDOW_TRANSFORMED;
 
-        if (stereoDepthPainted(window)) {
-            // each eye shows the window at its own place, and its shadow at the places of what it falls on
+        if (stereoDepthPainted(window) || (wallpaperParallax() && !lockScreenWallpaper(windowItem).isEmpty())) {
+            // each eye shows the window at its own place, and its shadow at the places of what it
+            // falls on; the lock screen shows its wallpaper at the desktop's level
             data.mask |= PAINT_WINDOW_TRANSFORMED;
         }
 
@@ -663,6 +724,7 @@ void WorkspaceScene::preparePaintSimpleScreen()
             .deviceRegion = Region{},
             .deviceOpaque = std::move(opaque),
             .mask = data.mask,
+            .transformedByEffect = transformedByEffect,
         });
     }
 }
@@ -700,10 +762,10 @@ Region WorkspaceScene::collectDamage()
         if (painted_screen && painted_screen->hasStereoEyes() && StereoDepth::isEnabled()) {
             // what is damaged is drawn at its level in each eye, a little to either side
             const int width = painted_delegate->deviceRect().width();
-            const int shift = StereoDepth::maxEyeShift(width);
+            const int shift = StereoDepth::maxEyeShift(width, painted_screen);
             // the pointer draws at the level of what is under it, which can change while it stays still
             int &pointerParallax = m_pointerParallax[painted_screen];
-            const int parallax = StereoDepth::pointerParallax(Cursors::self()->currentCursor()->pos(), width);
+            const int parallax = this->pointerParallax();
             if (parallax != pointerParallax) {
                 pointerParallax = parallax;
                 m_paintContext.deviceDamage |= mapToDevice(painted_delegate, m_cursorItem.get(), m_cursorItem->boundingRect());
@@ -718,6 +780,17 @@ void WorkspaceScene::postPaint()
 {
     effects->postPaintScreen();
 
+    if (painted_screen && painted_screen->hasStereoEyes() && StereoDepth::isEnabled()) {
+        // a level is still being reached: the next frame shows the next step of the motion
+        if (std::ranges::any_of(m_depthMotions, [this](const StereoDepth::Motion &motion) {
+            return motion.isMoving(m_depthTime);
+        })) {
+            addRepaintFull();
+        } else if (m_pointerDepth.isMoving(m_depthTime)) {
+            m_cursorItem->scheduleRepaint(m_cursorItem->boundingRect());
+        }
+    }
+
     painted_delegate = nullptr;
     painted_screen = nullptr;
     clearStackingOrder();
@@ -726,6 +799,12 @@ void WorkspaceScene::postPaint()
 void WorkspaceScene::paint(const RenderTarget &renderTarget, const QPoint &deviceOffset, const Region &deviceRegion)
 {
     RenderViewport viewport(painted_delegate->viewport(), painted_delegate->scale(), renderTarget, deviceOffset);
+    const StereoEye eye = m_renderer->stereoEye();
+    if (eye != StereoEye::None && painted_screen && painted_screen->hasStereoEyes() && (StereoDepth::isEnabled() || StereoDepth::effectsEnabled())) {
+        // the two cameras: what effects put at a depth is seen apart by the eyes, in pixels of a
+        // view 1920 wide at the user's size of view
+        viewport.setStereo(eye, painted_delegate->deviceRect().width() / (1920.0 * painted_delegate->scale()));
+    }
 
     m_renderer->beginFrame(renderTarget, viewport);
 
@@ -761,14 +840,17 @@ void WorkspaceScene::paintGenericScreen(const RenderTarget &renderTarget, const 
 // The pointer, and the drag-and-drop icon that follows it, at the level of what is under the pointer
 void WorkspaceScene::paintOverlay(const RenderTarget &renderTarget, const RenderViewport &viewport, const Region &deviceRegion)
 {
+    if (!showsOverlayInStereoPlane()) {
+        return;
+    }
     WindowPaintData data;
     Rect bounds = viewport.mapToDeviceCoordinates(m_overlayItem->mapToScene(m_overlayItem->boundingRect())).toRect();
     const StereoEye eye = m_renderer->stereoEye();
     if (eye != StereoEye::None && painted_screen && painted_screen->hasStereoEyes() && StereoDepth::isEnabled()) {
         const int width = painted_delegate->deviceRect().width();
-        const int shift = StereoDepth::eyeShift(StereoDepth::pointerParallax(Cursors::self()->currentCursor()->pos(), width), eye);
+        const int shift = StereoDepth::eyeShift(pointerParallax(), eye);
         data.translate(shift / viewport.scale());
-        bounds.adjust(-StereoDepth::maxEyeShift(width), 0, StereoDepth::maxEyeShift(width), 0);
+        bounds.adjust(-StereoDepth::maxEyeShift(width, painted_screen), 0, StereoDepth::maxEyeShift(width, painted_screen), 0);
     }
     const Region deviceRepaint = deviceRegion & bounds;
     if (deviceRepaint.isEmpty()) {
@@ -786,25 +868,40 @@ void WorkspaceScene::paintOverlay(const RenderTarget &renderTarget, const Render
 // to reduce painting and improve performance.
 void WorkspaceScene::paintSimpleScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int, const Region &deviceRegion)
 {
+    // In an eye of a stereo frame the target holds another picture where windows hide what is below
+    // them: the other eye of a capture, or this eye's earlier frames. A surface that is not opaque where
+    // it says it is ("marking transparent content as opaque will result in repaint artifacts",
+    // wl_surface.set_opaque_region) would blend over that picture, and the two eyes of a 2D window
+    // would differ. So the background is drawn below every window whose content blends, as a 2D
+    // capture has it; what lies below such a window is still not drawn.
+    const bool stereoEye = m_renderer->stereoEye() != StereoEye::None;
+    Region background = deviceRegion;
+
     // This is the occlusion culling pass
     Region visible = deviceRegion;
     for (int i = m_paintContext.phase2Data.size() - 1; i >= 0; --i) {
         Phase2Data *data = &m_paintContext.phase2Data[i];
         data->deviceRegion = visible & viewport.deviceRect();
 
-        if (!(data->mask & PAINT_WINDOW_TRANSFORMED)) {
+        // what is drawn in the other stereo plane covers nothing in this one
+        if (!(data->mask & PAINT_WINDOW_TRANSFORMED) && showsInStereoPlane(data->item->window())) {
             data->deviceRegion &= viewport.mapToDeviceCoordinatesAligned(data->item->mapToScene(data->item->boundingRect()));
 
             // TODO change effects API, so occlusion culling is per item, rather than per window
             const bool canCover = painted_delegate->shouldRenderItem(data->item->surfaceItem())
                 || painted_delegate->shouldRenderHole(data->item->surfaceItem());
             if (!(data->mask & PAINT_WINDOW_TRANSLUCENT) && canCover) {
+                if (stereoEye) {
+                    Region solid;
+                    addSolidRegionRecursive(painted_delegate, data->item, std::nullopt, 1.0, solid);
+                    background -= solid & data->deviceOpaque & visible;
+                }
                 visible -= data->deviceOpaque;
             }
         }
     }
 
-    m_renderer->renderBackground(renderTarget, viewport, visible);
+    m_renderer->renderBackground(renderTarget, viewport, stereoEye ? background : visible);
 
     for (const Phase2Data &paintData : std::as_const(m_paintContext.phase2Data)) {
         paintWindow(renderTarget, viewport, paintData.item, paintData.mask, paintData.deviceRegion);
@@ -841,6 +938,9 @@ void WorkspaceScene::paintWindow(const RenderTarget &renderTarget, const RenderV
     if (deviceRegion.isEmpty()) { // completely clipped
         return;
     }
+    if (!showsInStereoPlane(item->window())) {
+        return;
+    }
 
     WindowPaintData data;
     EffectWindow *effectWindow = item->effectWindow();
@@ -859,15 +959,13 @@ void WorkspaceScene::paintWindow(const RenderTarget &renderTarget, const RenderV
         // get it with the window's paint data.
         data.translate(shift / viewport.scale());
     }
-    if (shift && item->window()->isDesktop()) {
-        // a background behind the screen reaches past the edges of the output in both eyes: wider
-        // by what each eye's copy moves, around the middle, which keeps the level's parallax
-        const int extra = 2 * ((std::abs(parallax) + 1) / 2);
-        const qreal width = item->window()->frameGeometry().width() * viewport.scale();
-        data.setXScale((width + extra) / width);
-        data.translate(-extra / 2 / viewport.scale());
+    Region region = deviceRegion;
+    if (parallax && item->window()->isDesktop()) {
+        // a wallpaper behind the screen keeps its size: its copy moves in each eye, and the columns
+        // either copy leaves open are cut from both sides, the same columns in both eyes
+        region &= wallpaperPlace(viewport, item->window(), parallax);
     }
-    effects->paintWindow(renderTarget, viewport, effectWindow, mask, deviceRegion, data);
+    effects->paintWindow(renderTarget, viewport, effectWindow, mask, region, data);
     if (depthPainted) {
         m_depthWindow = nullptr;
         effectWindow->setData(WindowForceBlurRole, forceBlur);
@@ -878,6 +976,141 @@ void WorkspaceScene::paintWindow(const RenderTarget &renderTarget, const RenderV
 void WorkspaceScene::finalPaintWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w, int mask, const Region &deviceRegion, WindowPaintData &data)
 {
     effects->drawWindow(renderTarget, viewport, w, mask, deviceRegion, data);
+}
+
+void WorkspaceScene::setStereoPlane(std::optional<StereoPlane> plane)
+{
+    m_stereoPlane = plane;
+}
+
+bool WorkspaceScene::showsInStereoPlane(const Window *window) const
+{
+    if (!m_stereoPlane) {
+        return true;
+    }
+    return StereoDepth::isDesktopChrome(window) == (*m_stereoPlane == StereoPlane::Graphics);
+}
+
+// the pointer is part of the graphics, over everything
+bool WorkspaceScene::showsOverlayInStereoPlane() const
+{
+    return !m_stereoPlane || *m_stereoPlane == StereoPlane::Graphics;
+}
+
+// In the depth picture each window drawn in this plane is one sample: that of its level's parallax
+// between the eyes, at its place in the picture's eye (the renderer draws it in its depth colour,
+// its shadow left out, since a shadow lies on what it falls on). Windows with 3D content, and
+// windows an effect moves, show what their two views tell when the source asks for the content's
+// depth: the depth of their pixels is estimated from the picture against the other eye, and
+// where the views don't tell it (a plain area matches at every parallax) they keep their level.
+// On a screen an effect transforms, nothing is where the levels put it, so all of it is
+// estimated, or at the screen's depth where the views don't tell.
+bool WorkspaceScene::paintStereoDepth(const RenderTarget &renderTarget, const QPoint &deviceOffset, const StereoDepthPass &pass)
+{
+    if (!painted_delegate || !renderTarget.framebuffer() || !openglContext()) {
+        return false;
+    }
+    const QSize size = renderTarget.size();
+    if (!m_depthDesktop || m_depthDesktop->size() != size) {
+        m_depthDesktopFramebuffer.reset();
+        m_depthDesktop = GLTexture::allocate(GL_RGBA8, size);
+        if (!m_depthDesktop) {
+            return false;
+        }
+        m_depthDesktopFramebuffer = std::make_unique<GLFramebuffer>(m_depthDesktop.get());
+        if (!m_depthDesktopFramebuffer->valid()) {
+            m_depthDesktopFramebuffer.reset();
+            m_depthDesktop.reset();
+            return false;
+        }
+    }
+    if (!m_depthEstimator) {
+        m_depthEstimator = std::make_unique<StereoDepthEstimator>();
+    }
+    m_depthDesktop->setContentTransform(renderTarget.transform());
+    const RenderTarget desktopTarget(m_depthDesktopFramebuffer.get());
+    const RenderViewport viewport(painted_delegate->viewport(), painted_delegate->scale(), desktopTarget, deviceOffset);
+
+    // StereoDepth's parallax is positive in front of the screen, where the left eye's copy is to
+    // the right of the right eye's; the coding's is the other eye's position minus the picture's
+    const auto colorOf = [&pass](int parallax) {
+        const int sample = pass.coding.sample(pass.pictureEye == StereoEye::Right ? parallax : -parallax);
+        return QColor(sample, sample, sample, 255);
+    };
+    // alpha zero asks for the estimate there, the colour is the sample where the views don't tell
+    const auto estimatedAt = [&colorOf](int parallax) {
+        QColor color = colorOf(parallax);
+        color.setAlpha(0);
+        return color;
+    };
+    const bool canEstimate = pass.source == StereoDepthSource::DesktopAndContent && pass.picture && pass.other;
+    const bool transformed = m_paintContext.mask & (PAINT_SCREEN_TRANSFORMED | PAINT_SCREEN_WITH_TRANSFORMED_WINDOWS);
+    bool estimate = transformed && canEstimate;
+
+    m_renderer->beginFrame(desktopTarget, viewport);
+    const QColor background = estimate ? estimatedAt(0) : colorOf(0);
+    glClearColor(background.redF(), background.greenF(), background.blueF(), background.alphaF());
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (!transformed && pass.source != StereoDepthSource::Flat) {
+        const auto filter = [this](Item *item) {
+            return !painted_delegate->shouldRenderItem(item);
+        };
+        const auto holeFilter = [this](Item *item) {
+            return painted_delegate->shouldRenderHole(item);
+        };
+        for (const Phase2Data &paintData : std::as_const(m_paintContext.phase2Data)) {
+            Window *window = paintData.item->window();
+            if (!showsInStereoPlane(window)) {
+                continue;
+            }
+            const int parallax = stereoParallax(window);
+            // a window at a depth level is where its level puts it; one an effect moves is not
+            const bool content = canEstimate && (window->holdsStereoContent() || paintData.transformedByEffect);
+            estimate |= content;
+            m_renderer->setDepthColor(content ? estimatedAt(parallax) : colorOf(parallax));
+            // at its place in the picture's eye, as paintWindow() puts it
+            WindowPaintData data;
+            const int shift = StereoDepth::eyeShift(parallax, pass.pictureEye);
+            if (shift) {
+                data.translate(shift / viewport.scale());
+            }
+            const Region place = parallax && window->isDesktop() ? wallpaperPlace(viewport, window, parallax) : Region::infinite();
+            // the lock screen's wallpaper at the desktop's level, as finalDrawWindow() puts it
+            const int sunk = wallpaperParallax();
+            const QList<Item *> wallpaper = sunk ? lockScreenWallpaper(paintData.item) : QList<Item *>();
+            if (!wallpaper.isEmpty()) {
+                m_renderer->setDepthColor(content ? estimatedAt(sunk) : colorOf(sunk));
+                for (Item *part : wallpaper) {
+                    drawWindowPart(desktopTarget, viewport, paintData.item, part, paintData.mask, wallpaperPlace(viewport, window, sunk), data, StereoDepth::eyeShift(sunk, pass.pictureEye), filter, holeFilter);
+                }
+                m_renderer->setDepthColor(content ? estimatedAt(parallax) : colorOf(parallax));
+            }
+            m_renderer->renderItem(desktopTarget, viewport, paintData.item, paintData.mask, place, data, [&filter, &wallpaper](Item *item) {
+                return wallpaper.contains(item) || filter(item);
+            }, holeFilter);
+        }
+        if (showsOverlayInStereoPlane()) {
+            const int parallax = StereoDepth::isEnabled() && painted_screen && painted_screen->hasStereoEyes() ? pointerParallax() : 0;
+            m_renderer->setDepthColor(colorOf(parallax));
+            WindowPaintData data;
+            data.translate(StereoDepth::eyeShift(parallax, pass.pictureEye) / viewport.scale());
+            m_renderer->renderItem(desktopTarget, viewport, m_overlayItem.get(), PAINT_SCREEN_TRANSFORMED, Region::infinite(), data, filter, holeFilter);
+        }
+    }
+    m_renderer->setDepthColor(std::nullopt);
+    m_renderer->endFrame();
+
+    if (estimate) {
+        // the output's right, in pixels of the pictures with their first line at the bottom
+        const QSizeF bounds = renderTarget.transformedSize();
+        const QPointF right = renderTarget.transform().map(QPointF(1, 0), bounds) - renderTarget.transform().map(QPointF(0, 0), bounds);
+        const int range = std::max(4, int(std::round(StereoDepthCoding::s_range1920 * painted_delegate->deviceRect().width() / 1920)));
+        estimate = m_depthEstimator->estimate(pass.picture, pass.other, QVector2D(right.x(), -right.y()), range);
+    }
+    GLFramebuffer::pushFramebuffer(renderTarget.framebuffer());
+    const bool ok = m_depthEstimator->compose(size, m_depthDesktop.get(), estimate, pass.coding);
+    GLFramebuffer::popFramebuffer();
+    return ok;
 }
 
 void WorkspaceScene::repaintStereoDepth()
@@ -903,7 +1136,36 @@ int WorkspaceScene::stereoParallax(const Window *window) const
     if (!painted_screen || !painted_screen->hasStereoEyes() || !StereoDepth::isEnabled()) {
         return 0;
     }
-    return StereoDepth::parallax(window, painted_delegate->deviceRect().width());
+    const auto motion = m_depthMotions.constFind(window);
+    const qreal depth = motion == m_depthMotions.constEnd() ? StereoDepth::levelDepth(window) : motion->depth(m_depthTime);
+    return StereoDepth::parallax(depth, painted_delegate->deviceRect().width());
+}
+
+int WorkspaceScene::pointerParallax() const
+{
+    return StereoDepth::parallax(m_pointerDepth.depth(m_depthTime), painted_delegate->deviceRect().width());
+}
+
+// Each window and the pointer move towards their levels in a short motion, timed by the frames of
+// the output that shows them.
+void WorkspaceScene::updateStereoDepth()
+{
+    if (!painted_screen || !painted_screen->hasStereoEyes() || !StereoDepth::isEnabled()) {
+        return;
+    }
+    m_depthTime = painted_delegate->nextPresentationTimestamp();
+    for (WindowItem *windowItem : std::as_const(stacking_order)) {
+        const Window *window = windowItem->window();
+        auto motion = m_depthMotions.find(window);
+        if (motion == m_depthMotions.end()) {
+            motion = m_depthMotions.insert(window, StereoDepth::Motion());
+            connect(window, &QObject::destroyed, this, [this, window]() {
+                m_depthMotions.remove(window);
+            });
+        }
+        motion->setTarget(StereoDepth::levelDepth(window), m_depthTime);
+    }
+    m_pointerDepth.setTarget(StereoDepth::pointerDepth(Cursors::self()->currentCursor()->pos()), m_depthTime);
 }
 
 // A shadow lies on what it falls on: drawn for each receiver, in the receiver's visible part, at the
@@ -928,9 +1190,18 @@ void WorkspaceScene::drawStereoShadow(const RenderTarget &renderTarget, const Re
     Region open = deviceRegion;
     for (int i = stacking_order.indexOf(caster) - 1; i >= 0 && !open.isEmpty(); --i) {
         const Window *receiver = stacking_order[i]->window();
-        const int shift = StereoDepth::eyeShift(stereoParallax(receiver), eye);
-        const Region place = receiver->isDesktop() ? Region(painted_delegate->deviceRect())
-                                                   : Region(viewport.mapToDeviceCoordinatesAligned(receiver->frameGeometry())).translated(shift, 0);
+        const int parallax = stereoParallax(receiver);
+        const int shift = StereoDepth::eyeShift(parallax, eye);
+        Region place;
+        if (receiver->isDesktop()) {
+            // the columns cut from the wallpaper's sides hold nothing to fall on
+            place = Region(painted_delegate->deviceRect());
+            if (parallax) {
+                place &= wallpaperPlace(viewport, receiver, parallax);
+            }
+        } else {
+            place = Region(viewport.mapToDeviceCoordinatesAligned(receiver->frameGeometry())).translated(shift, 0);
+        }
         if (open.intersects(place)) {
             drawOn(open.intersected(place), shift);
             open = open.subtracted(place);
@@ -951,13 +1222,55 @@ void WorkspaceScene::finalDrawWindow(const RenderTarget &renderTarget, const Ren
     if (ownShadow) {
         drawStereoShadow(renderTarget, viewport, windowItem, mask, deviceRegion, data);
     }
+    const auto holeFilter = [this](Item *item) {
+        return painted_delegate && painted_delegate->shouldRenderHole(item);
+    };
+    // the lock screen's wallpaper lies at the desktop's level, cut at the sides as the desktop's is
+    QList<Item *> wallpaper;
+    const int parallax = m_renderer->stereoEye() == StereoEye::None ? 0 : wallpaperParallax();
+    if (parallax && data.rotationAngle() == 0) {
+        wallpaper = lockScreenWallpaper(windowItem);
+        const Region place = deviceRegion & wallpaperPlace(viewport, w->window(), parallax);
+        const int shift = StereoDepth::eyeShift(parallax, m_renderer->stereoEye());
+        for (Item *part : std::as_const(wallpaper)) {
+            drawWindowPart(renderTarget, viewport, windowItem, part, mask, place, data, shift, [this](Item *item) {
+                return painted_delegate && !painted_delegate->shouldRenderItem(item);
+            }, holeFilter);
+        }
+    }
     // TODO: Reconsider how the CrossFadeEffect captures the initial window contents to remove
     // null pointer delegate checks in "should render item" and "should render hole" checks.
-    m_renderer->renderItem(renderTarget, viewport, windowItem, mask, deviceRegion, data, [this, shadow, ownShadow](Item *item) {
-        return (ownShadow && item == shadow) || (painted_delegate && !painted_delegate->shouldRenderItem(item));
-    }, [this](Item *item) {
-        return painted_delegate && painted_delegate->shouldRenderHole(item);
-    });
+    m_renderer->renderItem(renderTarget, viewport, windowItem, mask, deviceRegion, data, [this, shadow, ownShadow, &wallpaper](Item *item) {
+        return (ownShadow && item == shadow) || wallpaper.contains(item) || (painted_delegate && !painted_delegate->shouldRenderItem(item));
+    }, holeFilter);
+}
+
+// The parallax of a wallpaper on the output being painted: that of the sunk limit
+int WorkspaceScene::wallpaperParallax() const
+{
+    if (!painted_screen || !painted_screen->hasStereoEyes() || !StereoDepth::isEnabled()) {
+        return 0;
+    }
+    return StereoDepth::parallax(StereoDepth::wallpaperDepth(painted_screen), painted_delegate->deviceRect().width());
+}
+
+// Draws @a part of @a windowItem's items on its own, where it lies in the window, with the window's
+// paint data and @a shift device pixels more. The paint data apply in the window's own coordinates,
+// so the part's place in the window comes into their translation, scaled as they scale.
+void WorkspaceScene::drawWindowPart(const RenderTarget &renderTarget, const RenderViewport &viewport, WindowItem *windowItem, Item *part, int mask, const Region &deviceRegion, const WindowPaintData &data, int shift, const std::function<bool(Item *)> &filter, const std::function<bool(Item *)> &holeFilter)
+{
+    QPointF offset;
+    qreal opacity = windowItem->opacity();
+    for (const Item *item = part->parentItem(); item && item != windowItem; item = item->parentItem()) {
+        offset += item->position();
+        opacity *= item->opacity();
+    }
+    const QPointF position = part->position();
+    WindowPaintData partData(data);
+    partData.setXTranslation(data.xTranslation() + windowItem->position().x() + data.xScale() * (offset.x() + position.x()) - position.x() + shift / viewport.scale());
+    partData.setYTranslation(data.yTranslation() + windowItem->position().y() + data.yScale() * (offset.y() + position.y()) - position.y());
+    partData.multiplyOpacity(opacity);
+    m_renderer->renderItem(renderTarget, viewport, part, mask, deviceRegion, partData, filter, holeFilter);
 }
 
 EglContext *WorkspaceScene::openglContext() const

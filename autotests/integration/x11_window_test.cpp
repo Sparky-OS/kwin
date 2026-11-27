@@ -7,6 +7,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "kwin_wayland_test.h"
+#include "options.h"
 
 #include "atoms.h"
 #include "compositor.h"
@@ -15,20 +16,29 @@
 #include "cursor.h"
 #include "pointer_input.h"
 #include "rules.h"
+#include "scene/surfaceitem_wayland.h"
+#include "scene/windowitem.h"
+#include "scene/stereodepth.h"
+#include "scene/workspacescene.h"
 #include "virtualdesktops.h"
 #include "wayland/surface.h"
 #include "wayland_server.h"
 #include "workspace.h"
 #include "x11eventfilter.h"
+#include "x11stereochildren.h"
 #include "x11window.h"
 
 #include <KWayland/Client/surface.h>
 #include <KSharedConfig>
 #include <QSocketNotifier>
 #include <drm_fourcc.h>
+#include <wayland-util.h>
+#include <array>
+#include <optional>
 #include <linux/input-event-codes.h>
 #include <netwm.h>
 #include <xcb/present.h>
+#include <xcb/shape.h>
 #include <xcb/xcb_event.h>
 #include <xcb/xcb_icccm.h>
 
@@ -129,14 +139,33 @@ private Q_SLOTS:
     void testStackOppositeFromApplication();
     void testStackOppositeFromTool();
     void testStackOppositeNoSibling();
+    void testOverrideRedirectTransientChain();
     void testOverrideRedirectReparent();
     void testOverrideRedirectStackingAbove();
     void testOverrideRedirectStackingBelow();
     void testRandrEmulation();
     void testRestoreFocusToDestroyedWindow();
     void testStereoContentDeclaration();
+    void testStereoContentDeclarationOneEyeWide_data();
+    void testStereoContentDeclarationOneEyeWide();
     void testStereoContentDeclarationMalformed();
+    void testStereoDepthLimits();
+    void testStereoContentOneViewSize_data();
+    void testStereoContentOneViewSize();
+    void testStereoOneViewConfigure_data();
+    void testStereoOneViewConfigure();
+    void testStereoOneViewAspect();
+    void testStereoOneViewNativeConfigure();
     void testStereoContentDeclarationRulePrecedence();
+    void testStereoChildWindow();
+    void testStereoChildShape();
+    void testOrdinaryX11Shape();
+    void testStereoChildWindowListedBeforeMapping();
+    void testStereoChildWindowOtherVisual();
+    void testStereoChildWindowOneViewSize();
+    void testStereoChildWindowClip();
+    void testStereoChildWindowClipAncestor();
+    void testStereoChildWindowDepthLimits();
 };
 
 void X11WindowTest::initTestCase_data()
@@ -3485,6 +3514,69 @@ void X11WindowTest::testOverrideRedirectReparent()
     QVERIFY(!windowAddedSpy.wait(10));
 }
 
+void X11WindowTest::testOverrideRedirectTransientChain()
+{
+    auto connection = Test::createX11Connection();
+    auto *owner = createWindow(connection.get(), Rect(20, 20, 100, 100));
+    QVERIFY(owner);
+    const auto createPopup = [&](X11Window *parent) {
+        return createWindow(connection.get(), Rect(40, 40, 60, 60), [&](xcb_window_t id) {
+            const uint32_t redirect = 1;
+            xcb_change_window_attributes(connection.get(), id, XCB_CW_OVERRIDE_REDIRECT, &redirect);
+            xcb_icccm_set_wm_transient_for(connection.get(), id, parent->window());
+            NETWinInfo info(connection.get(), id, rootWindow(), NET::WMWindowType, NET::Properties2());
+            info.setWindowType(NET::PopupMenu);
+        });
+    };
+    auto *menu = createPopup(owner);
+    QVERIFY(menu);
+    QTRY_COMPARE(menu->transientFor(), owner);
+    QCOMPARE(menu->mainWindows(), QList<Window *>{owner});
+    auto *submenu = createPopup(menu);
+    QVERIFY(submenu);
+    QTRY_COMPARE(submenu->transientFor(), menu);
+    auto *third = createPopup(submenu);
+    QVERIFY(third);
+    QTRY_COMPARE(third->transientFor(), submenu);
+
+    auto *other = createWindow(connection.get(), Rect(300, 20, 100, 100));
+    QVERIFY(other);
+    workspace()->activateWindow(other);
+    QTRY_COMPARE(workspace()->activeWindow(), other);
+    QVERIFY(StereoDepth::level(owner) < 0);
+    QCOMPARE(StereoDepth::level(menu), StereoDepth::level(owner));
+    QCOMPARE(StereoDepth::level(submenu), StereoDepth::level(owner));
+    QCOMPARE(StereoDepth::level(third), StereoDepth::level(owner));
+
+    // Reject a property update that would make the ownership chain cyclic.
+    xcb_icccm_set_wm_transient_for(connection.get(), menu->window(), third->window());
+    xcb_flush(connection.get());
+    QTRY_VERIFY(!menu->transientFor());
+    QVERIFY(menu->mainWindows().isEmpty());
+    xcb_icccm_set_wm_transient_for(connection.get(), menu->window(), owner->window());
+    xcb_flush(connection.get());
+    QTRY_COMPARE(menu->transientFor(), owner);
+
+    // Removing and restoring the hint updates an already mapped popup.
+    xcb_delete_property(connection.get(), submenu->window(), XCB_ATOM_WM_TRANSIENT_FOR);
+    xcb_flush(connection.get());
+    QTRY_VERIFY(!submenu->transientFor());
+    xcb_icccm_set_wm_transient_for(connection.get(), submenu->window(), menu->window());
+    xcb_flush(connection.get());
+    QTRY_COMPARE(submenu->transientFor(), menu);
+
+    // An owner disappearing must not leave a pointer to a deleted window.
+    xcb_destroy_window(connection.get(), owner->window());
+    xcb_flush(connection.get());
+    QTRY_VERIFY(!menu->transientFor());
+    xcb_destroy_window(connection.get(), menu->window());
+    xcb_flush(connection.get());
+    QTRY_VERIFY(!submenu->transientFor());
+    xcb_destroy_window(connection.get(), submenu->window());
+    xcb_flush(connection.get());
+    QTRY_VERIFY(!third->transientFor());
+}
+
 void X11WindowTest::testOverrideRedirectStackingAbove()
 {
     Test::XcbConnectionPtr c = Test::createX11Connection();
@@ -3984,7 +4076,7 @@ void X11WindowTest::testStereoContentDeclaration()
     std::unique_ptr<xcb_get_property_reply_t> supportReply(xcb_get_property_reply(c.get(), supportCookie, nullptr));
     QVERIFY(supportReply);
     QCOMPARE(supportReply->value_len, 1u);
-    QCOMPARE(*reinterpret_cast<uint32_t *>(xcb_get_property_value(supportReply.get())), 3u);
+    QCOMPARE(*reinterpret_cast<uint32_t *>(xcb_get_property_value(supportReply.get())), 11u);
 
     const uint32_t value = StereoContentSideBySideFull;
     X11Window *window = createWindow(c.get(), Rect(0, 0, 100, 100), [&c, &value](xcb_window_t windowId) {
@@ -4018,6 +4110,378 @@ void X11WindowTest::testStereoContentDeclaration()
     xcb_unmap_window(c.get(), window->window());
     xcb_destroy_window(c.get(), window->window());
     xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoContentDeclarationOneEyeWide_data()
+{
+    QTest::addColumn<uint32_t>("version");
+    QTest::addColumn<int>("x11Width");
+
+    QTest::addRow("version 3") << 3u << 200;
+    QTest::addRow("version 4") << 4u << 100;
+}
+
+void X11WindowTest::testStereoContentDeclarationOneEyeWide()
+{
+    // This test verifies that a program declaring version 4 keeps its X11 window one eye wide,
+    // while a program packing both views itself (version 3, the default) gets an X11 window
+    // twice as wide; the window's place on screen is one eye in both cases.
+
+    QFETCH(uint32_t, version);
+    QFETCH(int, x11Width);
+
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+
+    const uint32_t value = StereoContentSideBySideFull;
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 100, 100), [&c, &value, version](xcb_window_t windowId) {
+        if (version != 3) {
+            xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, windowId, atoms->kde_net_wm_stereo_content_version,
+                                XCB_ATOM_CARDINAL, 32, 1, &version);
+        }
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, windowId, atoms->kde_net_wm_stereo_content,
+                            XCB_ATOM_CARDINAL, 32, 1, &value);
+    });
+    QVERIFY(window);
+    QCOMPARE(window->stereoContent(), StereoContentSideBySideFull);
+    const qreal scale = kwinApp()->xwaylandScale();
+    QCOMPARE(window->clientSize(), QSizeF(100, 100) / scale);
+
+    Xcb::WindowGeometry geometry(window->window());
+    QCOMPARE(geometry.rect().size(), QSize(x11Width, 100));
+
+    xcb_unmap_window(c.get(), window->window());
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoContentOneViewSize_data()
+{
+    QTest::addColumn<QSize>("programSize");
+    QTest::addColumn<QSize>("oneViewSize");
+
+    // a half top and bottom picture: two views of 200x50, each shown at 200x100
+    QTest::addRow("half top and bottom") << QSize(200, 50) << QSize(200, 100);
+    // a half side by side picture: two views of 100x100, each shown at 200x100
+    QTest::addRow("half side by side") << QSize(100, 100) << QSize(200, 100);
+}
+
+void X11WindowTest::testStereoContentOneViewSize()
+{
+    // This test verifies that a program declaring the size one view is shown at, in
+    // _KDE_NET_WM_STEREO_CONTENT_ONE_VIEW_SIZE, keeps its X11 window at its views' own
+    // resolution, both views side by side, while its place on screen, the size its views are
+    // drawn at and its input are one view at the declared size, and that the place follows the
+    // property when it changes.
+
+    QFETCH(QSize, programSize);
+    QFETCH(QSize, oneViewSize);
+
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+
+    const uint32_t value = StereoContentSideBySideFull;
+    const uint32_t viewSize[] = {uint32_t(oneViewSize.width()), uint32_t(oneViewSize.height())};
+    X11Window *window = createWindow(c.get(), Rect(QPoint(0, 0), programSize), [&](xcb_window_t windowId) {
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, windowId, atoms->kde_net_wm_stereo_content,
+                            XCB_ATOM_CARDINAL, 32, 1, &value);
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, windowId, atoms->kde_net_wm_stereo_content_one_view_size,
+                            XCB_ATOM_CARDINAL, 32, 2, viewSize);
+    });
+    QVERIFY(window);
+    QCOMPARE(window->stereoContent(), StereoContentSideBySideFull);
+
+    const auto x11Size = [&]() {
+        UniqueCPtr<xcb_get_geometry_reply_t> geometry(xcb_get_geometry_reply(c.get(), xcb_get_geometry(c.get(), window->window()), nullptr));
+        return geometry ? QSize(geometry->width, geometry->height) : QSize();
+    };
+    const QSize bothViews(programSize.width() * 2, programSize.height());
+
+    // the place on screen is one view at the declared size; the X11 window holds both views
+    // at the program's own resolution
+    QCOMPARE(window->clientSize(), Xcb::fromXNative(oneViewSize));
+    QTRY_COMPARE(x11Size(), bothViews);
+    // the program draws into its larger window, and Xwayland commits it
+    const uint32_t background = 0x00ff0000;
+    xcb_change_window_attributes(c.get(), window->window(), XCB_CW_BACK_PIXEL, &background);
+    xcb_clear_area(c.get(), true, window->window(), 0, 0, 0, 0);
+    xcb_flush(c.get());
+
+    // each view is drawn at its place, and the pointer over it reaches the first view
+    QTRY_VERIFY(window->surface() && window->windowItem() && window->windowItem()->surfaceItem());
+    SurfaceItem *surfaceItem = window->windowItem()->surfaceItem();
+    QTRY_COMPARE(window->surface()->size(), Xcb::fromXNative(bothViews));
+    QCOMPARE(surfaceItem->destinationSize(), Xcb::fromXNative(oneViewSize));
+    const QPointF onScreen = window->bufferGeometry().topLeft() + QPointF(window->clientSize().width() * 3 / 4, window->clientSize().height() * 3 / 4);
+    QCOMPARE(window->mapToLocal(onScreen), QPointF(Xcb::fromXNative(programSize.width()) * 3 / 4, Xcb::fromXNative(programSize.height()) * 3 / 4));
+    QVERIFY(window->isShownSurfacePoint(window->mapToLocal(onScreen)));
+
+    // a new size for the views moves the place, and the X11 window keeps the program's size
+    const uint32_t larger[] = {uint32_t(oneViewSize.width() * 3 / 2), uint32_t(oneViewSize.height() * 3 / 2)};
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, window->window(), atoms->kde_net_wm_stereo_content_one_view_size,
+                        XCB_ATOM_CARDINAL, 32, 2, larger);
+    xcb_flush(c.get());
+    QTRY_COMPARE(window->clientSize(), Xcb::fromXNative(QSize(larger[0], larger[1])));
+    QTRY_COMPARE(surfaceItem->destinationSize(), Xcb::fromXNative(QSize(larger[0], larger[1])));
+    QCOMPARE(x11Size(), bothViews);
+
+    // A WM proposal keeps the client's current destination until the answer.
+    const QSizeF previousPlace = window->clientSize();
+    const QSizeF placed = Xcb::fromXNative(QSize(300, 120));
+    window->moveResize(RectF(window->frameGeometry().topLeft(), window->clientSizeToFrameSize(placed)));
+    QCOMPARE(window->clientSize(), previousPlace);
+    QCOMPARE(surfaceItem->destinationSize(), previousPlace);
+    QCOMPARE(x11Size(), bothViews);
+
+    // without the size the window is one view of the program's own size again
+    xcb_delete_property(c.get(), window->window(), atoms->kde_net_wm_stereo_content_one_view_size);
+    xcb_flush(c.get());
+    QTRY_COMPARE(x11Size(), Xcb::toXNative(QSizeF(window->clientSize().width() * 2, window->clientSize().height())));
+
+    xcb_unmap_window(c.get(), window->window());
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoOneViewNativeConfigure()
+{
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    const uint32_t stereo = StereoContentSideBySideFull;
+    const uint32_t place[] = {384, 216};
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 640, 360), [&](xcb_window_t id) {
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, id, atoms->kde_net_wm_stereo_content,
+                            XCB_ATOM_CARDINAL, 32, 1, &stereo);
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, id, atoms->kde_net_wm_stereo_content_one_view_size,
+                            XCB_ATOM_CARDINAL, 32, 2, place);
+    });
+    QVERIFY(window);
+    const uint32_t geometry[] = {150, 80, 800, 450};
+    xcb_configure_window(c.get(), window->window(), XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y
+                          | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, geometry);
+    xcb_flush(c.get());
+    QTRY_COMPARE(Xcb::toXNative(window->pos()), QPoint(150, 80));
+    QCOMPARE(window->clientSize(), Xcb::fromXNative(QSize(384, 216)));
+    auto nativeSize = [&]() {
+        UniqueCPtr<xcb_get_geometry_reply_t> reply(xcb_get_geometry_reply(c.get(), xcb_get_geometry(c.get(), window->window()), nullptr));
+        return reply ? QSize(reply->width, reply->height) : QSize();
+    };
+    QTRY_COMPARE(nativeSize(), QSize(1600, 450));
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoOneViewAspect()
+{
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    const uint32_t stereo = StereoContentSideBySideFull;
+    const uint32_t place[] = {384, 216};
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 640, 360), [&](xcb_window_t id) {
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, id, atoms->kde_net_wm_stereo_content,
+                            XCB_ATOM_CARDINAL, 32, 1, &stereo);
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, id, atoms->kde_net_wm_stereo_content_one_view_size,
+                            XCB_ATOM_CARDINAL, 32, 2, place);
+        xcb_size_hints_t hints{};
+        xcb_icccm_size_hints_set_aspect(&hints, 640, 360, 640, 360);
+        xcb_icccm_size_hints_set_base_size(&hints, 32, 18);
+        xcb_icccm_set_wm_normal_hints(c.get(), id, &hints);
+    });
+    QVERIFY(window);
+    const QSizeF answer = Xcb::toXNative(window->frameSizeToClientSize(window->constrainFrameSize(
+        window->clientSizeToFrameSize(Xcb::fromXNative(QSize(700, 500))))));
+    QVERIFY(std::abs((answer.width() - 32) / (answer.height() - 18) - 640.0 / 360.0) < 0.01);
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoOneViewConfigure_data()
+{
+    QTest::addColumn<QString>("operation");
+    QTest::addColumn<bool>("aspect");
+    QTest::addRow("resize") << QStringLiteral("resize") << false;
+    QTest::addRow("client-choice") << QStringLiteral("client-choice") << false;
+    QTest::addRow("resize-aspect") << QStringLiteral("resize") << true;
+    QTest::addRow("maximize") << QStringLiteral("maximize") << false;
+    QTest::addRow("fullscreen") << QStringLiteral("fullscreen") << false;
+    QTest::addRow("restore-hints") << QStringLiteral("restore-hints") << true;
+    QTest::addRow("tile") << QStringLiteral("tile") << false;
+}
+
+void X11WindowTest::testStereoOneViewConfigure()
+{
+    QFETCH(QString, operation);
+    QFETCH(bool, aspect);
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    const uint32_t stereo = StereoContentSideBySideFull;
+    const uint32_t original[] = {384, 216};
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 640, 360), [&](xcb_window_t id) {
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, id, atoms->kde_net_wm_stereo_content,
+                            XCB_ATOM_CARDINAL, 32, 1, &stereo);
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, id, atoms->kde_net_wm_stereo_content_one_view_size,
+                            XCB_ATOM_CARDINAL, 32, 2, original);
+        if (aspect) {
+            xcb_size_hints_t hints{};
+            xcb_icccm_size_hints_set_aspect(&hints, 640, 360, 640, 360);
+            xcb_icccm_set_wm_normal_hints(c.get(), id, &hints);
+        }
+    });
+    QVERIFY(window);
+    const QSizeF oldPlace = Xcb::fromXNative(QSize(384, 216));
+    QCOMPARE(window->clientSize(), oldPlace);
+    Xcb::Atom requestAtom("_KDE_NET_WM_STEREO_CONTENT_ONE_VIEW_CONFIGURE");
+    Xcb::Atom commitAtom("_KDE_NET_WM_STEREO_CONTENT_ONE_VIEW_COMMIT");
+    auto request = [&]() {
+        Xcb::Property property(false, window->window(), requestAtom, XCB_ATOM_CARDINAL, 0, 3);
+        const auto values = property.array<uint32_t>();
+        return values && values->size() == 3 ? std::vector<uint32_t>(values->begin(), values->end()) : std::vector<uint32_t>();
+    };
+    if (operation == QLatin1String("fullscreen") || operation == QLatin1String("restore-hints")) {
+        window->setFullScreen(true);
+    } else if (operation == QLatin1String("maximize")) {
+        window->maximize(MaximizeFull);
+    } else if (operation == QLatin1String("tile")) {
+        window->setQuickTileMode(QuickTileFlag::Left, window->frameGeometry().center());
+    } else {
+        window->moveResize(RectF(window->frameGeometry().topLeft(), window->clientSizeToFrameSize(Xcb::fromXNative(QSize(700, 500)))));
+    }
+    // A WM proposal does not change the destination or the native eye raster.
+    QCOMPARE(window->clientSize(), oldPlace);
+    QTRY_COMPARE(request().size(), size_t(3));
+    const auto proposed = request();
+    QVERIFY(proposed[0] != 0);
+    QVERIFY(proposed[1] > 0 && proposed[2] > 0);
+    if (aspect && operation == QLatin1String("resize")) {
+        QVERIFY(std::abs(double(proposed[1]) / proposed[2] - 640.0 / 360.0) < 0.01);
+    }
+    UniqueCPtr<xcb_get_geometry_reply_t> geometry(xcb_get_geometry_reply(c.get(), xcb_get_geometry(c.get(), window->window()), nullptr));
+    QCOMPARE(QSize(geometry->width, geometry->height), QSize(1280, 360));
+
+    std::array<uint32_t, 2> chosen = operation == QLatin1String("client-choice")
+        ? std::array<uint32_t, 2>{512, 288} : std::array<uint32_t, 2>{proposed[1], proposed[2]};
+    // A stale reply must not release the held destination.
+    auto answer = [&](uint32_t serial) {
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, window->window(), atoms->kde_net_wm_stereo_content_one_view_size,
+                            XCB_ATOM_CARDINAL, 32, 2, chosen.data());
+        xcb_client_message_event_t event{};
+        event.response_type = XCB_CLIENT_MESSAGE;
+        event.format = 32;
+        event.window = window->window();
+        event.type = commitAtom;
+        event.data.data32[0] = serial;
+        xcb_send_event(c.get(), false, rootWindow(), XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
+                       reinterpret_cast<const char *>(&event));
+        const uint32_t color = (serial & 1) ? 0x00ff0000 : 0x000000ff;
+        xcb_change_window_attributes(c.get(), window->window(), XCB_CW_BACK_PIXEL, &color);
+        xcb_clear_area(c.get(), true, window->window(), 0, 0, 0, 0);
+        xcb_flush(c.get());
+    };
+    answer(proposed[0] + 1);
+    QTest::qWait(100);
+    QCOMPARE(window->clientSize(), oldPlace);
+    answer(proposed[0]);
+    QTRY_COMPARE(window->clientSize(), Xcb::fromXNative(QSize(chosen[0], chosen[1])));
+    QTRY_VERIFY(window->surface() && window->windowItem()->surfaceItem());
+    QTRY_COMPARE(window->windowItem()->surfaceItem()->destinationSize(), window->clientSize());
+    if (operation == QLatin1String("restore-hints")) {
+        QSignalSpy rendered(kwinApp()->scene(), &WorkspaceScene::frameRendered);
+        kwinApp()->scene()->addRepaintFull();
+        QVERIFY(rendered.wait());
+        window->setFullScreen(false);
+        QTRY_COMPARE(request().size(), size_t(3));
+        const auto restore = request();
+        QCOMPARE(restore[1], original[0]);
+        QCOMPARE(restore[2], original[1]);
+        // The client refreshes its unchanged aspect hint while painting the
+        // restore frame. Constrain the pending place, not the held fullscreen.
+        xcb_size_hints_t hints{};
+        xcb_icccm_size_hints_set_aspect(&hints, 640, 360, 640, 360);
+        xcb_icccm_set_wm_normal_hints(c.get(), window->window(), &hints);
+        xcb_flush(c.get());
+        QTest::qWait(100);
+        QCOMPARE(request(), restore);
+        // Allocate the next native frame, as sView does when removing its
+        // fullscreen padding; the place remains independent of that raster.
+        const uint32_t raster[] = {800, 450};
+        xcb_configure_window(c.get(), window->window(), XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, raster);
+        xcb_flush(c.get());
+        auto nativeSize = [&]() {
+            UniqueCPtr<xcb_get_geometry_reply_t> reply(xcb_get_geometry_reply(c.get(), xcb_get_geometry(c.get(), window->window()), nullptr));
+            return reply ? QSize(reply->width, reply->height) : QSize();
+        };
+        QTRY_COMPARE(nativeSize(), QSize(1600, 450));
+        chosen = {original[0], original[1]};
+        answer(restore[0]);
+        QTRY_COMPARE(window->clientSize(), oldPlace);
+        QTRY_COMPARE(window->windowItem()->surfaceItem()->destinationSize(), oldPlace);
+    }
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoDepthLimits()
+{
+    // This test verifies that a window which declares stereo content is told the depth limits of
+    // its output in _KDE_NET_WM_STEREO_DEPTH_LIMITS (what kde_stereo_depth_v1.depth_limits carries
+    // to a Wayland surface), that the property follows the person's settings, and that it goes when
+    // the window stops declaring.
+
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+
+    const qreal sunk = options->stereoSunkLimit();
+    const qreal popped = options->stereoPoppedLimit();
+    const auto restore = qScopeGuard([sunk, popped]() {
+        options->setStereoSunkLimit(sunk);
+        options->setStereoPoppedLimit(popped);
+    });
+    options->setStereoSunkLimit(10);
+    options->setStereoPoppedLimit(4);
+
+    // the value as the client reads it: exactly two CARDINAL/32 values, or nothing
+    const auto read = [&c](xcb_window_t windowId) -> std::optional<std::array<uint32_t, 2>> {
+        xcb_get_property_cookie_t cookie = xcb_get_property(c.get(), false, windowId, atoms->kde_net_wm_stereo_depth_limits, XCB_ATOM_CARDINAL, 0, 3);
+        std::unique_ptr<xcb_get_property_reply_t> reply(xcb_get_property_reply(c.get(), cookie, nullptr));
+        if (!reply || reply->type != XCB_ATOM_CARDINAL || reply->format != 32 || reply->value_len != 2 || reply->bytes_after != 0) {
+            return std::nullopt;
+        }
+        const uint32_t *values = reinterpret_cast<const uint32_t *>(xcb_get_property_value(reply.get()));
+        return std::array<uint32_t, 2>{values[0], values[1]};
+    };
+
+    const uint32_t value = StereoContentSideBySideFull;
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 100, 100), [&c, &value](xcb_window_t windowId) {
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, windowId, atoms->kde_net_wm_stereo_content,
+                            XCB_ATOM_CARDINAL, 32, 1, &value);
+    });
+    QVERIFY(window);
+
+    // 10 and 4 pixels of a view 1920 wide, 24.8 fixed point, as the Wayland event's wl_fixed_t
+    QTRY_VERIFY(read(window->window()).has_value());
+    QCOMPARE((*read(window->window()))[0], uint32_t(wl_fixed_from_double(StereoDepth::sunkLimit(window->output()))));
+    QCOMPARE((*read(window->window()))[1], uint32_t(wl_fixed_from_double(StereoDepth::poppedLimit(window->output()))));
+    QCOMPARE((*read(window->window()))[0], uint32_t(10 * 256));
+    QCOMPARE((*read(window->window()))[1], uint32_t(4 * 256));
+
+    // the person changes the limits, and a fractional one keeps its fraction
+    options->setStereoSunkLimit(24);
+    options->setStereoPoppedLimit(9.5);
+    QTRY_COMPARE((*read(window->window())).at(0), uint32_t(24 * 256));
+    QCOMPARE((*read(window->window())).at(1), uint32_t(9.5 * 256));
+
+    // a window that does not declare stereo content is told nothing
+    X11Window *plain = createWindow(c.get(), Rect(200, 0, 100, 100));
+    QVERIFY(plain);
+    QTest::qWait(100);
+    QVERIFY(!read(plain->window()).has_value());
+
+    // withdrawing the declaration withdraws the limits, declaring again brings them back
+    xcb_delete_property(c.get(), window->window(), atoms->kde_net_wm_stereo_content);
+    xcb_flush(c.get());
+    QTRY_VERIFY(!read(window->window()).has_value());
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, window->window(), atoms->kde_net_wm_stereo_content,
+                        XCB_ATOM_CARDINAL, 32, 1, &value);
+    xcb_flush(c.get());
+    QTRY_VERIFY(read(window->window()).has_value());
+    QCOMPARE((*read(window->window())).at(0), uint32_t(24 * 256));
 }
 
 void X11WindowTest::testStereoContentDeclarationMalformed()
@@ -4102,5 +4566,732 @@ void X11WindowTest::testStereoContentDeclarationRulePrecedence()
     workspace()->slotReconfigure();
 }
 
-WAYLANDTEST_MAIN(X11WindowTest)
+void X11WindowTest::testOrdinaryX11Shape()
+{
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 100, 80));
+    QVERIFY(window);
+    const xcb_rectangle_t rectangles[] = {{0, 0, 100, 20}, {0, 20, 40, 60}};
+    xcb_shape_rectangles(c.get(), XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, XCB_CLIP_ORDERING_UNSORTED,
+                         window->window(), 0, 0, 2, rectangles);
+    xcb_flush(c.get());
+    const RegionF expected = RegionF(Xcb::fromXNative(Rect(0, 0, 100, 20))) | Xcb::fromXNative(Rect(0, 20, 40, 60));
+    QTRY_COMPARE(window->shapeRegion(), expected);
+    QTRY_COMPARE(window->surfaceItem()->shape(), expected);
+    QCOMPARE(window->stereoContent(), StereoContentNone);
+    xcb_shape_rectangles(c.get(), XCB_SHAPE_SO_SET, XCB_SHAPE_SK_INPUT, XCB_CLIP_ORDERING_UNSORTED,
+                         window->window(), 0, 0, 0, nullptr);
+    xcb_shape_mask(c.get(), XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, window->window(), 0, 0, XCB_PIXMAP_NONE);
+    xcb_flush(c.get());
+    QTRY_COMPARE(window->surfaceItem()->shape(), RegionF(Xcb::fromXNative(Rect(0, 0, 100, 80))));
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoChildShape()
+{
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 300, 200));
+    QVERIFY(window);
+    const xcb_window_t child = xcb_generate_id(c.get());
+    const uint32_t background = 0x00ff0000;
+    xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, child, window->window(), 10, 20, 100, 80, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, XCB_CW_BACK_PIXEL, &background);
+    const uint32_t stereo = StereoContentSideBySideFull;
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content,
+                        XCB_ATOM_CARDINAL, 32, 1, &stereo);
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, window->window(), atoms->kde_net_wm_stereo_content_children,
+                        XCB_ATOM_WINDOW, 32, 1, &child);
+    // Different, nonrectangular clips in the two native packed halves.
+    const xcb_rectangle_t rectangles[] = {{0, 0, 50, 20}, {0, 20, 20, 60}, {75, 10, 25, 70}};
+    xcb_shape_rectangles(c.get(), XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, XCB_CLIP_ORDERING_UNSORTED,
+                         child, 0, 0, 3, rectangles);
+    xcb_map_window(c.get(), child);
+    xcb_flush(c.get());
+    QTRY_COMPARE(window->stereoChildren()->children().size(), 1u);
+    const auto *tracked = window->stereoChildren()->children().front().get();
+    KWIN_WAIT_FOR_STEREO_CHILD_SURFACE(tracked);
+    SurfaceItemXwaylandChild *item = nullptr;
+    QTRY_VERIFY([&]() {
+        for (Item *candidate : window->surfaceItem()->childItems()) {
+            if (auto surface = qobject_cast<SurfaceItemXwaylandChild *>(candidate)) {
+                item = surface;
+            }
+        }
+        return item != nullptr;
+    }());
+    auto coverage = [item](StereoEye eye) {
+        RegionF region;
+        for (const auto &quad : item->eyeQuads(eye)) {
+            region |= quad.bounds();
+        }
+        return region;
+    };
+    const RegionF left = RegionF(Xcb::fromXNative(Rect(0, 0, 100, 20))) | Xcb::fromXNative(Rect(0, 20, 40, 60));
+    const RegionF right = RegionF(Xcb::fromXNative(Rect(50, 10, 50, 70)));
+    QTRY_COMPARE(coverage(StereoEye::Left), left);
+    QTRY_COMPARE(coverage(StereoEye::Right), right);
+    QCOMPARE(window->stereoContent(), StereoContentNone);
+
+    // Input-only shape changes cannot change what is painted.
+    xcb_shape_rectangles(c.get(), XCB_SHAPE_SO_SET, XCB_SHAPE_SK_INPUT, XCB_CLIP_ORDERING_UNSORTED,
+                         child, 0, 0, 0, nullptr);
+    xcb_flush(c.get());
+    Test::flushWaylandConnection();
+    QCOMPARE(coverage(StereoEye::Left), left);
+    QCOMPARE(coverage(StereoEye::Right), right);
+
+    // Placement changes scale the native clip once, without changing either native eye.
+    const uint32_t place[] = {5, 6, 200, 120, 0};
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content_child_place,
+                        XCB_ATOM_CARDINAL, 32, 5, place);
+    xcb_flush(c.get());
+    QTRY_COMPARE(coverage(StereoEye::Left), left.scaled(2.0, 1.5));
+    QTRY_COMPARE(coverage(StereoEye::Right), right.scaled(2.0, 1.5));
+    xcb_delete_property(c.get(), child, atoms->kde_net_wm_stereo_content_child_place);
+    xcb_flush(c.get());
+    QTRY_COMPARE(coverage(StereoEye::Left), left);
+    QTRY_COMPARE(coverage(StereoEye::Right), right);
+
+    // An empty bounding shape hides every sample, and resetting it restores both eyes.
+    xcb_shape_rectangles(c.get(), XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, XCB_CLIP_ORDERING_UNSORTED,
+                         child, 0, 0, 0, nullptr);
+    xcb_flush(c.get());
+    QTRY_VERIFY(coverage(StereoEye::Left).isEmpty());
+    QTRY_VERIFY(coverage(StereoEye::Right).isEmpty());
+    xcb_shape_mask(c.get(), XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, child, 0, 0, XCB_PIXMAP_NONE);
+    xcb_flush(c.get());
+    QTRY_COMPARE(coverage(StereoEye::Left), RegionF(item->rect()));
+    QTRY_COMPARE(coverage(StereoEye::Right), RegionF(item->rect()));
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoChildWindow()
+{
+    // This test verifies that a child window that an X11 window declares in
+    // _KDE_NET_WM_STEREO_CONTENT_CHILDREN gets a surface of its own, shown at the child's place
+    // with the child's own stereo content, while the window itself stays 2D.
+
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 300, 200));
+    QVERIFY(window);
+    QCOMPARE(window->stereoContent(), StereoContentNone);
+    QVERIFY(window->stereoChildren());
+
+    // the OpenGL area inside a frame, as a toolkit holds it
+    const xcb_window_t frame = xcb_generate_id(c.get());
+    xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, frame, window->window(), 20, 30, 200, 150, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, nullptr);
+    const xcb_window_t child = xcb_generate_id(c.get());
+    const uint32_t background = 0x00ff0000;
+    xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, child, frame, 10, 5, 100, 80, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, XCB_CW_BACK_PIXEL, &background);
+    const uint32_t stereo = StereoContentSideBySideFull;
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content,
+                        XCB_ATOM_CARDINAL, 32, 1, &stereo);
+    xcb_map_window(c.get(), child);
+    xcb_map_window(c.get(), frame);
+
+    // another top-level window is no child: only the child is taken
+    const xcb_window_t other = xcb_generate_id(c.get());
+    xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, other, rootWindow(), 0, 0, 50, 50, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, nullptr);
+    QSignalSpy stereoChildrenChangedSpy(window, &X11Window::stereoChildrenChanged);
+    const xcb_window_t declared[] = {other, child};
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, window->window(), atoms->kde_net_wm_stereo_content_children,
+                        XCB_ATOM_WINDOW, 32, 2, declared);
+    xcb_flush(c.get());
+    QVERIFY(stereoChildrenChangedSpy.wait());
+
+    const X11StereoChildren *children = window->stereoChildren();
+    QCOMPARE(children->children().size(), 1u);
+    const X11StereoChild *stereoChild = children->children().front().get();
+    QCOMPARE(stereoChild->window, child);
+    QCOMPARE(stereoChild->content, StereoContentSideBySideFull);
+    QCOMPARE(stereoChild->geometry, Xcb::fromXNative(Rect(30, 35, 100, 80)));
+    QVERIFY(stereoChild->mapped);
+
+    // Xwayland gives the redirected child a surface of its own
+    KWIN_WAIT_FOR_STEREO_CHILD_SURFACE(stereoChild);
+    QVERIFY(stereoChild->surface != window->surface());
+    QVERIFY(window->holdsStereoContent());
+    QCOMPARE(window->stereoContent(), StereoContentNone);
+
+    // the scene shows it at the child's place, the size of the child, above the window's own
+    SurfaceItem *windowSurfaceItem = window->windowItem()->surfaceItem();
+    QVERIFY(windowSurfaceItem);
+    SurfaceItemXwaylandChild *childItem = nullptr;
+    QTRY_VERIFY([&]() {
+        for (Item *item : windowSurfaceItem->childItems()) {
+            if (auto candidate = qobject_cast<SurfaceItemXwaylandChild *>(item)) {
+                childItem = candidate;
+            }
+        }
+        return childItem != nullptr;
+    }());
+    QCOMPARE(childItem->surface(), stereoChild->surface.data());
+    QCOMPARE(childItem->position(), stereoChild->geometry.topLeft());
+    QCOMPARE(childItem->destinationSize(), stereoChild->geometry.size());
+    QCOMPARE(childItem->stereoContent(), StereoContentSideBySideFull);
+    QVERIFY(childItem->z() > 0);
+    QTRY_VERIFY(childItem->isVisible());
+
+    // A video keeps its stored pixels while its independent placement is displayed below
+    // the ordinary parent, where subtitles and controls remain at display resolution.
+    Xcb::Atom childPlace(QByteArrayLiteral("_KDE_NET_WM_STEREO_CONTENT_CHILD_PLACE"));
+    const uint32_t place[] = {4, 7, 240, 130, 1};
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, childPlace,
+                        XCB_ATOM_CARDINAL, 32, 5, place);
+    xcb_flush(c.get());
+    QTRY_COMPARE(childItem->destinationSize(), Xcb::fromXNative(QSize(240, 130)));
+    QCOMPARE(childItem->position(), Xcb::fromXNative(Rect(4, 7, 0, 0)).topLeft());
+    QVERIFY(childItem->z() < 0);
+    Xcb::WindowGeometry nativeGeometry(child);
+    QCOMPARE(nativeGeometry->width, 100);
+    QCOMPARE(nativeGeometry->height, 80);
+    QCOMPARE(window->stereoContent(), StereoContentNone);
+
+    // Bad size, invalid stacking, a truncated or overlong property, and a wrong type
+    // all restore the native geometry instead of moving or hiding content unexpectedly.
+    const QList<QList<uint32_t>> invalid = {
+        {4, 7, 0, 130, 1}, {4, 7, 240, 32768, 1}, {4, 7, 240, 130, 2},
+        {4, 7, 240, 130}, {4, 7, 240, 130, 1, 0}, {32768, 7, 240, 130, 1}
+    };
+    for (const auto &values : invalid) {
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, childPlace,
+                            XCB_ATOM_CARDINAL, 32, 5, place);
+        xcb_flush(c.get());
+        QTRY_COMPARE(childItem->destinationSize(), Xcb::fromXNative(QSize(240, 130)));
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, childPlace,
+                            XCB_ATOM_CARDINAL, 32, values.size(), values.constData());
+        xcb_flush(c.get());
+        QTRY_COMPARE(childItem->destinationSize(), Xcb::fromXNative(QSize(100, 80)));
+        QCOMPARE(childItem->position(), Xcb::fromXNative(Rect(30, 35, 0, 0)).topLeft());
+        QVERIFY(childItem->z() > 0);
+    }
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, childPlace,
+                        XCB_ATOM_CARDINAL, 32, 5, place);
+    xcb_flush(c.get());
+    QTRY_COMPARE(childItem->destinationSize(), Xcb::fromXNative(QSize(240, 130)));
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, childPlace,
+                        XCB_ATOM_WINDOW, 32, 5, place);
+    xcb_flush(c.get());
+    QTRY_COMPARE(childItem->destinationSize(), Xcb::fromXNative(QSize(100, 80)));
+    xcb_delete_property(c.get(), child, childPlace);
+    xcb_flush(c.get());
+
+    // moving the frame moves the child
+    const uint32_t position[] = {40, 50};
+    xcb_configure_window(c.get(), frame, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, position);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->geometry, Xcb::fromXNative(Rect(50, 55, 100, 80)));
+    QTRY_COMPARE(childItem->position(), stereoChild->geometry.topLeft());
+
+    // hiding the frame hides the child
+    xcb_unmap_window(c.get(), frame);
+    xcb_flush(c.get());
+    QTRY_VERIFY(!stereoChild->mapped);
+    QVERIFY(!window->holdsStereoContent());
+    xcb_map_window(c.get(), frame);
+    xcb_flush(c.get());
+    QTRY_VERIFY(stereoChild->mapped);
+
+    // moved to another parent in the window, the child is followed there
+    xcb_reparent_window(c.get(), child, window->window(), 5, 6);
+    xcb_flush(c.get());
+    QTRY_COMPARE(children->children().size(), 1u);
+    QTRY_COMPARE(children->children().front()->geometry, Xcb::fromXNative(Rect(5, 6, 100, 80)));
+    QVERIFY(children->children().front()->ancestors.isEmpty());
+    QTRY_VERIFY(children->children().front()->surface);
+
+    // taking the child out of the list gives it back to the window
+    xcb_delete_property(c.get(), window->window(), atoms->kde_net_wm_stereo_content_children);
+    xcb_flush(c.get());
+    QTRY_VERIFY(children->children().empty());
+    QVERIFY(!window->holdsStereoContent());
+
+    // a child moved out of the window is no longer its child
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, window->window(), atoms->kde_net_wm_stereo_content_children,
+                        XCB_ATOM_WINDOW, 32, 1, &child);
+    xcb_flush(c.get());
+    QTRY_COMPARE(children->children().size(), 1u);
+    xcb_reparent_window(c.get(), child, rootWindow(), 0, 0);
+    xcb_flush(c.get());
+    QTRY_VERIFY(children->children().empty());
+
+    xcb_destroy_window(c.get(), other);
+    xcb_unmap_window(c.get(), window->window());
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+
+void X11WindowTest::testStereoChildWindowListedBeforeMapping()
+{
+    // This test verifies that a child listed while its X11 window is not mapped yet, as a
+    // toolkit does when it draws its OpenGL area before showing the window, is shown once the
+    // window is: the child gets no MapNotify of its own then.
+
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+
+    xcb_window_t child = XCB_WINDOW_NONE;
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 300, 200), [&c, &child](xcb_window_t windowId) {
+        child = xcb_generate_id(c.get());
+        const uint32_t background = 0x00ff0000;
+        xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, child, windowId, 30, 35, 100, 80, 0,
+                          XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, XCB_CW_BACK_PIXEL, &background);
+        const uint32_t stereo = StereoContentSideBySideFull;
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content,
+                            XCB_ATOM_CARDINAL, 32, 1, &stereo);
+        xcb_map_window(c.get(), child);
+        xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, windowId, atoms->kde_net_wm_stereo_content_children,
+                            XCB_ATOM_WINDOW, 32, 1, &child);
+    });
+    QVERIFY(window);
+
+    const X11StereoChildren *children = window->stereoChildren();
+    QCOMPARE(children->children().size(), 1u);
+    const X11StereoChild *stereoChild = children->children().front().get();
+    QCOMPARE(stereoChild->window, child);
+    QVERIFY(stereoChild->mapped);
+    KWIN_WAIT_FOR_STEREO_CHILD_SURFACE(stereoChild);
+    QVERIFY(window->holdsStereoContent());
+
+    xcb_unmap_window(c.get(), window->window());
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+
+void X11WindowTest::testStereoChildWindowOtherVisual()
+{
+    // This test verifies that a child with another visual than its window's, an ARGB OpenGL area
+    // in an RGB window as ParaView's render view is, gets a surface of its own and is shown: the
+    // X server redirects such a child automatically, and KWin's manual redirection changes only
+    // its mode.
+
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+
+    xcb_visualid_t argbVisual = XCB_NONE;
+    for (auto depths = xcb_screen_allowed_depths_iterator(xcb_setup_roots_iterator(xcb_get_setup(c.get())).data); depths.rem; xcb_depth_next(&depths)) {
+        if (depths.data->depth != 32) {
+            continue;
+        }
+        for (auto visuals = xcb_depth_visuals_iterator(depths.data); visuals.rem; xcb_visualtype_next(&visuals)) {
+            if (visuals.data->_class == XCB_VISUAL_CLASS_TRUE_COLOR) {
+                argbVisual = visuals.data->visual_id;
+                break;
+            }
+        }
+    }
+    QVERIFY(argbVisual != XCB_NONE);
+
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 300, 200));
+    QVERIFY(window);
+    const xcb_colormap_t colormap = xcb_generate_id(c.get());
+    xcb_create_colormap(c.get(), XCB_COLORMAP_ALLOC_NONE, colormap, rootWindow(), argbVisual);
+    const xcb_window_t child = xcb_generate_id(c.get());
+    const uint32_t values[] = {0xffff0000, 0, colormap};
+    xcb_create_window(c.get(), 32, child, window->window(), 30, 35, 100, 80, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, argbVisual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL | XCB_CW_COLORMAP, values);
+    const uint32_t stereo = StereoContentSideBySideFull;
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content,
+                        XCB_ATOM_CARDINAL, 32, 1, &stereo);
+    xcb_map_window(c.get(), child);
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, window->window(), atoms->kde_net_wm_stereo_content_children,
+                        XCB_ATOM_WINDOW, 32, 1, &child);
+    xcb_flush(c.get());
+
+    const X11StereoChildren *children = window->stereoChildren();
+    QTRY_COMPARE(children->children().size(), 1u);
+    const X11StereoChild *stereoChild = children->children().front().get();
+    KWIN_WAIT_FOR_STEREO_CHILD_SURFACE(stereoChild);
+    QVERIFY(stereoChild->surface != window->surface());
+    QTRY_VERIFY(stereoChild->surface->isMapped());
+    QVERIFY(window->holdsStereoContent());
+
+    // given back, the child is drawn in its window again and leaves its surface
+    QPointer<SurfaceInterface> surface = stereoChild->surface;
+    xcb_delete_property(c.get(), window->window(), atoms->kde_net_wm_stereo_content_children);
+    xcb_flush(c.get());
+    QTRY_VERIFY(children->children().empty());
+    QTRY_VERIFY(!surface);
+
+    xcb_unmap_window(c.get(), window->window());
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoChildWindowOneViewSize()
+{
+    // This test verifies that a child that holds two views at full width, an X11 window twice as
+    // wide as the place it is shown at, declares the size of one view with its own
+    // _KDE_NET_WM_STEREO_CONTENT_ONE_VIEW_SIZE and is shown at that size, with both views kept at
+    // the child's own raster (an X11 window's rule, version 6, for a child of the window).
+
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 300, 200));
+    QVERIFY(window);
+    const xcb_window_t child = xcb_generate_id(c.get());
+    const uint32_t background = 0x00ff0000;
+    xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, child, window->window(), 30, 35, 200, 80, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, XCB_CW_BACK_PIXEL, &background);
+    const uint32_t stereo = StereoContentSideBySideFull;
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content,
+                        XCB_ATOM_CARDINAL, 32, 1, &stereo);
+    const uint32_t oneView[] = {100, 80};
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content_one_view_size,
+                        XCB_ATOM_CARDINAL, 32, 2, oneView);
+    xcb_map_window(c.get(), child);
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, window->window(), atoms->kde_net_wm_stereo_content_children,
+                        XCB_ATOM_WINDOW, 32, 1, &child);
+    xcb_flush(c.get());
+
+    const X11StereoChildren *children = window->stereoChildren();
+    QTRY_COMPARE(children->children().size(), 1u);
+    const X11StereoChild *stereoChild = children->children().front().get();
+    // the child's own raster is kept, the place is one view
+    QCOMPARE(stereoChild->geometry, Xcb::fromXNative(Rect(30, 35, 200, 80)));
+    QCOMPARE(stereoChild->oneViewSize, Xcb::fromXNative(QSize(100, 80)));
+    QCOMPARE(stereoChild->place(), Xcb::fromXNative(Rect(30, 35, 100, 80)));
+
+    // malformed sizes mean none: the child is shown at its own size
+    const uint32_t zero[] = {0, 80};
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content_one_view_size,
+                        XCB_ATOM_CARDINAL, 32, 2, zero);
+    xcb_flush(c.get());
+    QTRY_VERIFY(stereoChild->oneViewSize.isEmpty());
+    QCOMPARE(stereoChild->place(), stereoChild->geometry);
+    const uint32_t three[] = {100, 80, 1};
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content_one_view_size,
+                        XCB_ATOM_CARDINAL, 32, 3, three);
+    xcb_flush(c.get());
+    QTest::qWait(100);
+    QVERIFY(stereoChild->oneViewSize.isEmpty());
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content_one_view_size,
+                        XCB_ATOM_CARDINAL, 32, 2, oneView);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->place(), Xcb::fromXNative(Rect(30, 35, 100, 80)));
+
+    // without stereo content of its own, the size is not used
+    xcb_delete_property(c.get(), child, atoms->kde_net_wm_stereo_content);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->place(), stereoChild->geometry);
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content,
+                        XCB_ATOM_CARDINAL, 32, 1, &stereo);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->place(), Xcb::fromXNative(Rect(30, 35, 100, 80)));
+
+    // a declared place (_KDE_NET_WM_STEREO_CONTENT_CHILD_PLACE) wins over the size of one view, and
+    // deleting it gives the size of one view back; the child's own raster is not touched
+    Xcb::Atom childPlace(QByteArrayLiteral("_KDE_NET_WM_STEREO_CONTENT_CHILD_PLACE"));
+    const uint32_t declaredPlace[] = {4, 7, 50, 40, 0};
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, childPlace, XCB_ATOM_CARDINAL, 32, 5, declaredPlace);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->place(), Xcb::fromXNative(Rect(4, 7, 50, 40)));
+    QCOMPARE(stereoChild->oneViewSize, Xcb::fromXNative(QSize(100, 80)));
+    QCOMPARE(stereoChild->geometry, Xcb::fromXNative(Rect(30, 35, 200, 80)));
+    xcb_delete_property(c.get(), child, childPlace);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->place(), Xcb::fromXNative(Rect(30, 35, 100, 80)));
+
+    // the scene shows the surface at the place of one view
+    KWIN_WAIT_FOR_STEREO_CHILD_SURFACE(stereoChild);
+    SurfaceItem *windowSurfaceItem = window->windowItem()->surfaceItem();
+    QVERIFY(windowSurfaceItem);
+    SurfaceItemXwaylandChild *childItem = nullptr;
+    QTRY_VERIFY([&]() {
+        for (Item *item : windowSurfaceItem->childItems()) {
+            if (auto candidate = qobject_cast<SurfaceItemXwaylandChild *>(item)) {
+                childItem = candidate;
+            }
+        }
+        return childItem != nullptr;
+    }());
+    QCOMPARE(childItem->position(), stereoChild->place().topLeft());
+    QCOMPARE(childItem->destinationSize(), stereoChild->place().size());
+
+    xcb_unmap_window(c.get(), window->window());
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoChildWindowClip()
+{
+    // This test verifies that a declared child is shown only where X shows it: inside its X11
+    // window, and without the viewable windows stacked over it, cut by their bounding shapes, also
+    // those that appear, move or are restacked after the child (ORDER 160). The redirected child's
+    // buffer is whole, so the scene cuts the item the way the X server cuts a child.
+
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 300, 200));
+    QVERIFY(window);
+    // a child larger than the room it has: 200x150 at (200, 100) in a window of 300x200
+    const xcb_window_t child = xcb_generate_id(c.get());
+    const uint32_t red = 0x00ff0000;
+    xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, child, window->window(), 200, 100, 200, 150, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, XCB_CW_BACK_PIXEL, &red);
+    const uint32_t stereo = StereoContentSideBySideFull;
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content,
+                        XCB_ATOM_CARDINAL, 32, 1, &stereo);
+    xcb_map_window(c.get(), child);
+    // a plain sibling mapped after the child, so stacked over it: 60x40 at (220, 110)
+    const uint32_t green = 0x0000c000;
+    const auto createSibling = [&](const Rect &rect) {
+        const xcb_window_t sibling = xcb_generate_id(c.get());
+        xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, sibling, window->window(), rect.x(), rect.y(), rect.width(), rect.height(), 0,
+                          XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, XCB_CW_BACK_PIXEL, &green);
+        return sibling;
+    };
+    const xcb_window_t sibling = createSibling(Rect(220, 110, 60, 40));
+    xcb_map_window(c.get(), sibling);
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, window->window(), atoms->kde_net_wm_stereo_content_children,
+                        XCB_ATOM_WINDOW, 32, 1, &child);
+    xcb_flush(c.get());
+
+    const X11StereoChildren *children = window->stereoChildren();
+    QTRY_COMPARE(children->children().size(), 1u);
+    const X11StereoChild *stereoChild = children->children().front().get();
+
+    const RegionF whole = Xcb::fromXNative(Rect(0, 0, 300, 200));
+    const auto rect = [](int x, int y, int width, int height) {
+        return Xcb::fromXNative(Rect(x, y, width, height));
+    };
+    // the window's area less the sibling
+    QTRY_COMPARE(stereoChild->visible, whole - rect(220, 110, 60, 40));
+
+    // unmapping the sibling gives its room back, mapping it takes it again
+    xcb_unmap_window(c.get(), sibling);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->visible, whole);
+    xcb_map_window(c.get(), sibling);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->visible, whole - rect(220, 110, 60, 40));
+
+    // a sibling that appears after the child was listed covers it as well
+    const xcb_window_t late = createSibling(Rect(250, 150, 30, 30));
+    xcb_map_window(c.get(), late);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->visible, whole - rect(220, 110, 60, 40) - rect(250, 150, 30, 30));
+
+    // a sibling that moves
+    const uint32_t moved[] = {210, 160};
+    xcb_configure_window(c.get(), late, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, moved);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->visible, whole - rect(220, 110, 60, 40) - rect(210, 160, 30, 30));
+
+    // a sibling that is destroyed
+    xcb_destroy_window(c.get(), late);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->visible, whole - rect(220, 110, 60, 40));
+
+    // the child raised over its sibling is not covered by it, lowered under it is again
+    const uint32_t above = XCB_STACK_MODE_ABOVE;
+    xcb_configure_window(c.get(), child, XCB_CONFIG_WINDOW_STACK_MODE, &above);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->visible, whole);
+    const uint32_t below = XCB_STACK_MODE_BELOW;
+    xcb_configure_window(c.get(), child, XCB_CONFIG_WINDOW_STACK_MODE, &below);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->visible, whole - rect(220, 110, 60, 40));
+
+    // a sibling covers the child where its bounding shape is: two bars, not the rectangle between
+    const xcb_window_t shaped = createSibling(Rect(210, 100, 60, 60));
+    const xcb_rectangle_t bars[] = {{0, 0, 60, 20}, {0, 40, 60, 20}};
+    xcb_shape_rectangles(c.get(), XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, XCB_CLIP_ORDERING_UNSORTED, shaped, 0, 0, 2, bars);
+    xcb_map_window(c.get(), shaped);
+    xcb_flush(c.get());
+    const RegionF withBars = whole - rect(220, 110, 60, 40) - rect(210, 100, 60, 20) - rect(210, 140, 60, 20);
+    QTRY_COMPARE(stereoChild->visible, withBars);
+    // and when its shape changes
+    const xcb_rectangle_t bar[] = {{0, 0, 60, 20}};
+    xcb_shape_rectangles(c.get(), XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, XCB_CLIP_ORDERING_UNSORTED, shaped, 0, 0, 1, bar);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->visible, whole - rect(220, 110, 60, 40) - rect(210, 100, 60, 20));
+    xcb_destroy_window(c.get(), shaped);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->visible, whole - rect(220, 110, 60, 40));
+
+    // the scene shows the part of the surface that is visible, in the item's own coordinates:
+    // the child's 200x150 less what lies outside the window and under the sibling
+    KWIN_WAIT_FOR_STEREO_CHILD_SURFACE(stereoChild);
+    SurfaceItem *windowSurfaceItem = window->windowItem()->surfaceItem();
+    QVERIFY(windowSurfaceItem);
+    SurfaceItemXwaylandChild *childItem = nullptr;
+    QTRY_VERIFY([&]() {
+        for (Item *item : windowSurfaceItem->childItems()) {
+            if (auto candidate = qobject_cast<SurfaceItemXwaylandChild *>(item)) {
+                childItem = candidate;
+            }
+        }
+        return childItem != nullptr;
+    }());
+    // each eye's quads are what is painted: both eyes show the child's views only there
+    const auto coverage = [childItem](StereoEye eye) {
+        RegionF region;
+        for (const auto &quad : childItem->eyeQuads(eye)) {
+            region |= quad.bounds();
+        }
+        return region;
+    };
+    const RegionF shown = RegionF(rect(0, 0, 100, 100)) - rect(20, 10, 60, 40);
+    QTRY_COMPARE(coverage(StereoEye::Left), shown);
+    QTRY_COMPARE(coverage(StereoEye::Right), shown);
+    QCOMPARE(childItem->shape(), shown);
+
+    // a window with a sibling and no child to show is an ordinary window
+    xcb_delete_property(c.get(), window->window(), atoms->kde_net_wm_stereo_content_children);
+    xcb_flush(c.get());
+    QTRY_VERIFY(children->children().empty());
+
+    xcb_unmap_window(c.get(), window->window());
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoChildWindowClipAncestor()
+{
+    // This test verifies that a child inside a window of its own is clipped to that window as well
+    // (ORDER 160), and that a sibling stacked over the window between covers the child.
+
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 300, 200));
+    QVERIFY(window);
+    const uint32_t green = 0x0000c000;
+    const xcb_window_t holder = xcb_generate_id(c.get());
+    xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, holder, window->window(), 150, 50, 100, 100, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, XCB_CW_BACK_PIXEL, &green);
+    const xcb_window_t child = xcb_generate_id(c.get());
+    const uint32_t red = 0x00ff0000;
+    xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, child, holder, -10, 10, 200, 150, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, XCB_CW_BACK_PIXEL, &red);
+    const uint32_t stereo = StereoContentSideBySideFull;
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content,
+                        XCB_ATOM_CARDINAL, 32, 1, &stereo);
+    xcb_map_window(c.get(), child);
+    xcb_map_window(c.get(), holder);
+    // a sibling of the holder, stacked over it: 40x40 at (200, 100) in the window
+    const xcb_window_t sibling = xcb_generate_id(c.get());
+    xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, sibling, window->window(), 200, 100, 40, 40, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, XCB_CW_BACK_PIXEL, &green);
+    xcb_map_window(c.get(), sibling);
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, window->window(), atoms->kde_net_wm_stereo_content_children,
+                        XCB_ATOM_WINDOW, 32, 1, &child);
+    xcb_flush(c.get());
+
+    const X11StereoChildren *children = window->stereoChildren();
+    QTRY_COMPARE(children->children().size(), 1u);
+    const X11StereoChild *stereoChild = children->children().front().get();
+    const auto rect = [](int x, int y, int width, int height) {
+        return Xcb::fromXNative(Rect(x, y, width, height));
+    };
+    // the holder's area (150, 50, 100, 100), less the sibling
+    QTRY_COMPARE(stereoChild->visible, RegionF(rect(150, 50, 100, 100)) - rect(200, 100, 40, 40));
+
+    // the holder moves, and the child with it
+    const uint32_t moved[] = {100, 20};
+    xcb_configure_window(c.get(), holder, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, moved);
+    xcb_flush(c.get());
+    QTRY_COMPARE(stereoChild->visible, RegionF(rect(100, 20, 100, 100)) - rect(200, 100, 40, 40));
+
+    xcb_unmap_window(c.get(), window->window());
+    xcb_destroy_window(c.get(), window->window());
+    xcb_flush(c.get());
+}
+
+void X11WindowTest::testStereoChildWindowDepthLimits()
+{
+    // This test verifies that the person's depth limits reach a declared child window as they reach
+    // a declared top-level window: in the child's own _KDE_NET_WM_STEREO_DEPTH_LIMITS, at
+    // declaration, at every change of the limits, and removed when the declaration goes. The window
+    // that holds the child declares nothing itself and gets none.
+    Test::XcbConnectionPtr c = Test::createX11Connection();
+    QVERIFY(!xcb_connection_has_error(c.get()));
+
+    options->setStereoSunkLimit(10);
+    options->setStereoPoppedLimit(4);
+
+    X11Window *window = createWindow(c.get(), Rect(0, 0, 300, 200));
+    QVERIFY(window);
+    QCOMPARE(window->stereoContent(), StereoContentNone);
+
+    const xcb_window_t child = xcb_generate_id(c.get());
+    xcb_create_window(c.get(), XCB_COPY_FROM_PARENT, child, window->window(), 10, 20, 100, 80, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, nullptr);
+    const uint32_t stereo = StereoContentSideBySideFull;
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content,
+                        XCB_ATOM_CARDINAL, 32, 1, &stereo);
+    xcb_map_window(c.get(), child);
+
+    const auto limitsOf = [&](xcb_window_t w) -> std::optional<std::array<uint32_t, 2>> {
+        xcb_flush(c.get());
+        UniqueCPtr<xcb_get_property_reply_t> reply(xcb_get_property_reply(c.get(), xcb_get_property(c.get(), 0, w, atoms->kde_net_wm_stereo_depth_limits, XCB_ATOM_CARDINAL, 0, 3), nullptr));
+        if (!reply || reply->type != XCB_ATOM_CARDINAL || reply->format != 32 || reply->length != 2) {
+            return std::nullopt;
+        }
+        const auto *value = static_cast<const uint32_t *>(xcb_get_property_value(reply.get()));
+        return std::array<uint32_t, 2>{value[0], value[1]};
+    };
+    const auto fixed = [](qreal value) {
+        return uint32_t(int32_t(std::llround(value * 256)));
+    };
+
+    // declared before it is listed: nothing yet
+    QVERIFY(!limitsOf(child).has_value());
+
+    QSignalSpy stereoChildrenChangedSpy(window, &X11Window::stereoChildrenChanged);
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, window->window(), atoms->kde_net_wm_stereo_content_children,
+                        XCB_ATOM_WINDOW, 32, 1, &child);
+    xcb_flush(c.get());
+    QVERIFY(stereoChildrenChangedSpy.wait());
+
+    // at declaration: the limits of the output the window sits on, in 24.8 fixed point
+    const std::array<uint32_t, 2> first = {fixed(StereoDepth::sunkLimit(window->output())), fixed(StereoDepth::poppedLimit(window->output()))};
+    QTRY_VERIFY(limitsOf(child).has_value());
+    QCOMPARE(*limitsOf(child), first);
+    QVERIFY(!limitsOf(window->window()).has_value());
+
+    // the person changes the limits: the child follows
+    options->setStereoSunkLimit(20);
+    options->setStereoPoppedLimit(8);
+    const std::array<uint32_t, 2> second = {fixed(StereoDepth::sunkLimit(window->output())), fixed(StereoDepth::poppedLimit(window->output()))};
+    QVERIFY(second != first);
+    QTRY_COMPARE(limitsOf(child).value_or(std::array<uint32_t, 2>{0, 0}), second);
+
+    // the declaration goes: so do the limits; declared again, they come back
+    const uint32_t none = StereoContentNone;
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content,
+                        XCB_ATOM_CARDINAL, 32, 1, &none);
+    xcb_flush(c.get());
+    QTRY_VERIFY(!limitsOf(child).has_value());
+    xcb_change_property(c.get(), XCB_PROP_MODE_REPLACE, child, atoms->kde_net_wm_stereo_content,
+                        XCB_ATOM_CARDINAL, 32, 1, &stereo);
+    xcb_flush(c.get());
+    QTRY_COMPARE(limitsOf(child).value_or(std::array<uint32_t, 2>{0, 0}), second);
+
+    // the window stops listing the child: the limits go with it (case by lane 501's own test of the same fix)
+    xcb_delete_property(c.get(), window->window(), atoms->kde_net_wm_stereo_content_children);
+    xcb_flush(c.get());
+    QTRY_VERIFY(!limitsOf(child).has_value());
+    QVERIFY(!limitsOf(window->window()).has_value());
+
+    options->setStereoSunkLimit(10);
+    options->setStereoPoppedLimit(4);
+}
+
 #include "x11_window_test.moc"
+
+WAYLANDTEST_MAIN(X11WindowTest)

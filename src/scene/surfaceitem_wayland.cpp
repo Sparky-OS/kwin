@@ -14,7 +14,10 @@
 #include "wayland/surface.h"
 #include "window.h"
 
+#include <algorithm>
+
 #if KWIN_BUILD_X11
+#include "x11stereochildren.h"
 #include "x11window.h"
 #endif
 
@@ -55,6 +58,10 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
             this, &SurfaceItemWayland::handleSurfaceMappedChanged);
     setVisible(surface->isMapped());
 
+    setStereoViewSource(surface->stereoViewSource());
+    connect(surface, &SurfaceInterface::stereoContentChanged, this, [this, surface] {
+        setStereoViewSource(surface->stereoViewSource());
+    });
     SubSurfaceInterface *subsurface = surface->subSurface();
     if (subsurface) {
         setStereoContent(surface->stereoContent());
@@ -255,6 +262,106 @@ void SurfaceItemWayland::handleFramePainted(LogicalOutput *output, OutputFrame *
 }
 
 #if KWIN_BUILD_X11
+SurfaceItemXwaylandChild::SurfaceItemXwaylandChild(SurfaceInterface *surface, Item *parent)
+    : SurfaceItemWayland(surface, parent)
+{
+    // after SurfaceItemWayland's own handlers: the child's place decides the size and visibility
+    connect(surface, &SurfaceInterface::sizeChanged, this, &SurfaceItemXwaylandChild::updateDestinationSize);
+    connect(surface, &SurfaceInterface::mapped, this, &SurfaceItemXwaylandChild::updateVisibility);
+    connect(surface, &SurfaceInterface::unmapped, this, &SurfaceItemXwaylandChild::updateVisibility);
+    updateVisibility();
+}
+
+// The child window's place in its X11 window. Its buffer can be larger than the child, as it is
+// twice the child's width when it holds packed views; it is drawn at the child's size.
+void SurfaceItemXwaylandChild::setChildGeometry(const RectF &geometry)
+{
+    setPosition(geometry.topLeft());
+    m_childSize = geometry.size();
+    updateDestinationSize();
+}
+
+void SurfaceItemXwaylandChild::setChildShape(const RegionF &shape, const QSize &nativeSize)
+{
+    if (m_nativeShape == shape && m_nativeSize == nativeSize) {
+        return;
+    }
+    m_nativeShape = shape;
+    m_nativeSize = nativeSize;
+    discardQuads();
+    // Both the uncovered ordinary UI and the new shape need repainting.
+    scheduleRepaint(rect());
+}
+
+// Where X shows the child, in the X11 window's coordinates: inside its window and the windows
+// between, and without the windows stacked over it.
+void SurfaceItemXwaylandChild::setChildVisible(const RegionF &visible)
+{
+    if (m_clipped && m_visible == visible) {
+        return;
+    }
+    m_clipped = true;
+    m_visible = visible;
+    discardQuads();
+    scheduleRepaint(rect());
+}
+
+RegionF SurfaceItemXwaylandChild::shapeForSourceBox(const RectF &sourceBox) const
+{
+    if (sourceBox.isEmpty() || m_nativeSize.isEmpty()) {
+        return {};
+    }
+    RegionF nativeShape = m_nativeShape;
+    // The GLX version-4 route keeps a one-eye X window and a twice-wide backing
+    // pixmap. Its X shape applies to both views. A packed-raster child instead
+    // has native coordinates spanning both views, including independent holes.
+    if (stereoContent() != StereoContentNone
+        && bufferSize() == QSize(2 * m_nativeSize.width(), m_nativeSize.height())) {
+        nativeShape |= m_nativeShape.translated(m_nativeSize.width(), 0);
+    }
+    const RegionF shape = nativeShape.intersected(sourceBox)
+                              .translated(-sourceBox.topLeft())
+                              .scaled(destinationSize().width() / sourceBox.width(), destinationSize().height() / sourceBox.height());
+    // each eye's quads come from this, so the cut is made here, in the item's own coordinates
+    return m_clipped ? shape.intersected(m_visible.translated(-position())) : shape;
+}
+
+RegionF SurfaceItemXwaylandChild::shape() const
+{
+    if (stereoContent() == StereoContentNone) {
+        return shapeForSourceBox(bufferSourceBox());
+    }
+    RectF left = bufferSourceBox();
+    left.setWidth(left.width() / 2);
+    const RectF right = left.translated(left.width(), 0);
+    return shapeForSourceBox(left) | shapeForSourceBox(right);
+}
+
+RegionF SurfaceItemXwaylandChild::opaque() const
+{
+    // Coverage may differ between eyes. Do not occlude the ordinary owner
+    // behind a hole using the other eye's opaque region.
+    return {};
+}
+
+void SurfaceItemXwaylandChild::setMapped(bool mapped)
+{
+    m_mapped = mapped;
+    updateVisibility();
+}
+
+void SurfaceItemXwaylandChild::updateDestinationSize()
+{
+    if (!m_childSize.isEmpty()) {
+        setDestinationSize(m_childSize);
+    }
+}
+
+void SurfaceItemXwaylandChild::updateVisibility()
+{
+    setVisible(m_mapped && surface() && surface()->isMapped());
+}
+
 SurfaceItemXwayland::SurfaceItemXwayland(X11Window *window, Item *parent)
     : SurfaceItemWayland(window->surface(), parent)
     , m_window(window)
@@ -263,7 +370,49 @@ SurfaceItemXwayland::SurfaceItemXwayland(X11Window *window, Item *parent)
     connect(window->surface(), &SurfaceInterface::sizeChanged, this, &SurfaceItemXwayland::updateDestinationSize);
     connect(window, &X11Window::bufferGeometryChanged, this, &SurfaceItemXwayland::updateDestinationSize);
     connect(window, &X11Window::stereoContentChanged, this, &SurfaceItemXwayland::updateDestinationSize);
+    connect(window, &X11Window::stereoChildrenChanged, this, &SurfaceItemXwayland::updateStereoChildren);
     updateDestinationSize();
+    updateStereoChildren();
+}
+
+// Declared children keep their native buffers and independent place relative to the parent,
+// Each view fills the child; the rest of the window is copied into both output eyes.
+void SurfaceItemXwayland::updateStereoChildren()
+{
+    std::vector<std::unique_ptr<SurfaceItemXwaylandChild>> items;
+    if (const X11StereoChildren *children = m_window->stereoChildren()) {
+        for (const auto &child : children->children()) {
+            if (!child->surface) {
+                continue;
+            }
+            std::unique_ptr<SurfaceItemXwaylandChild> item;
+            auto it = std::ranges::find_if(m_stereoChildren, [&child](const std::unique_ptr<SurfaceItemXwaylandChild> &item) {
+                return item && item->surface() == child->surface;
+            });
+            if (it != m_stereoChildren.end()) {
+                item = std::move(*it);
+            } else {
+                item = std::make_unique<SurfaceItemXwaylandChild>(child->surface, this);
+            }
+            item->setChildGeometry(child->place());
+            item->setStereoContent(child->content);
+            item->setChildShape(child->shape, child->nativeSize);
+            item->setChildVisible(child->visible);
+            item->setMapped(child->mapped);
+            item->setZ(child->belowParent ? int(items.size()) - int(children->children().size()) : int(items.size()) + 1);
+            items.push_back(std::move(item));
+        }
+    }
+    m_stereoChildren = std::move(items);
+}
+
+void SurfaceItemXwayland::freeze()
+{
+    disconnect(m_window, &X11Window::stereoChildrenChanged, this, &SurfaceItemXwayland::updateStereoChildren);
+    for (const auto &item : m_stereoChildren) {
+        item->freeze();
+    }
+    SurfaceItemWayland::freeze();
 }
 
 // A full-resolution stereo window's X11 window is larger than its place on screen: its buffer

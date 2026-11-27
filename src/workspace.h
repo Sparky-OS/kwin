@@ -122,6 +122,12 @@ public:
     void forEachClient(std::function<void(X11Window *)> func);
     X11Window *findUnmanaged(std::function<bool(const X11Window *)> func) const;
     X11Window *findUnmanaged(xcb_window_t w) const;
+    /**
+     * The X11 window that declared @p w as a stereo child, or that has it between a stereo
+     * child and itself.
+     */
+    X11Window *findStereoChildOwner(xcb_window_t w) const;
+    X11Window *findStereoChildParent(xcb_window_t w) const;
 #endif
 
     Window *findWindow(const QUuid &internalId) const;
@@ -154,6 +160,12 @@ public:
     LogicalOutput *xineramaIndexToOutput(int index) const;
 
     QList<LogicalOutput *> outputOrder() const;
+    /**
+     * The screen marked main in Display Settings (priority 1, set through kde_output_management_v2 set_priority): the front of the
+     * output order, or the first the backend lists while there is no order yet. The active output starts here, comes back here
+     * when the active output is removed, and the pointer starts on its centre.
+     */
+    LogicalOutput *firstOutput() const;
 
     LogicalOutput *activeOutput() const;
     bool isOutputInteractive(const LogicalOutput *output) const;

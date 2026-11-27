@@ -20,6 +20,7 @@
 #include "core/colorspace.h"
 #include "core/output.h"
 #include "core/renderloop_p.h"
+#include "core/stereodepthcoding.h"
 #include "drm_blob.h"
 #include "drm_connector.h"
 #include "drm_frame_sequential.h"
@@ -33,6 +34,7 @@ class DrmConnector;
 class DrmCrtc;
 class DrmConnectorMode;
 class DrmPipelineLayer;
+class DrmCommit;
 class DrmCommitThread;
 class OutputFrame;
 
@@ -73,7 +75,7 @@ public:
     DrmConnector *connector() const;
     DrmGpu *gpu() const;
 
-    void pageFlipped(std::chrono::nanoseconds timestamp, std::optional<uint32_t> sequence, std::optional<StereoEye> submittedEye);
+    void pageFlipped(std::chrono::nanoseconds timestamp, std::optional<uint32_t> sequence, std::optional<StereoEye> submittedEye, const DrmCommit *commit = nullptr);
     bool frameSequentialNeedsNewFrame() const;
     bool modesetPresentPending() const;
     void resetModesetPresentPending();
@@ -96,6 +98,7 @@ public:
     BackendOutput::RgbRange rgbRange() const;
     DrmConnector::DrmContentType contentType() const;
     const std::shared_ptr<IccProfile> &iccProfile() const;
+    bool linearScanout() const;
 
     void setCrtc(DrmCrtc *crtc);
     void setMode(const std::shared_ptr<DrmConnectorMode> &mode);
@@ -110,6 +113,13 @@ public:
     void setHighDynamicRange(bool hdr);
     void setWideColorGamut(bool wcg);
     void setMaxBpc(uint32_t max);
+    void setSideBySideFullTiming(SideBySideFullTiming timing);
+    void setStereoDepthCoding(const std::optional<StereoDepthCoding> &coding);
+    /**
+     * Whether the primary plane scans out linear buffers only, for a configuration the
+     * driver refused with the buffers the renderer prefers (DrmGpu::testPendingConfiguration())
+     */
+    void setLinearScanout(bool linear);
 
     enum class CommitMode {
         Test,
@@ -122,9 +132,11 @@ public:
 private:
     friend class DrmGpu;
     bool isBufferForDirectScanout() const;
+    StereoEye frameSequentialEye(std::optional<std::chrono::steady_clock::time_point> target) const;
     uint32_t calculateUnderscan();
     static Error errnoToError();
     std::shared_ptr<DrmBlob> createHdrMetadata(TransferFunction::Type transferFunction) const;
+    std::shared_ptr<DrmBlob> createHdmi3dMetadata() const;
 
     // legacy only
     Error presentLegacy(const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame);
@@ -166,6 +178,10 @@ private:
         bool hdr = false;
         bool wcg = false;
         uint32_t maxBpc = 10;
+        SideBySideFullTiming sideBySideFullTiming = SideBySideFullTiming::WholeLineDoubled;
+        // how the depth of a picture and depth mode is coded, for its 3D metadata
+        std::optional<StereoDepthCoding> stereoDepthCoding;
+        bool linearScanout = false;
 
         QList<DrmPipelineLayer *> layers;
     };

@@ -230,12 +230,18 @@ set(KWIN_STEREO_PROTOCOLS_DIR ${PLASMA_WAYLAND_PROTOCOLS_DIR})
 set(KWIN_STEREO_PROTOCOLS_IN_TREE FALSE)
 if(EXISTS ${PLASMA_WAYLAND_PROTOCOLS_DIR}/kde-stereo-content-v1.xml)
     file(READ ${PLASMA_WAYLAND_PROTOCOLS_DIR}/kde-output-device-v2.xml _kwin_output_device_xml)
+    file(READ ${PLASMA_WAYLAND_PROTOCOLS_DIR}/kde-stereo-content-v1.xml _kwin_stereo_content_xml)
 endif()
-if(NOT _kwin_output_device_xml MATCHES "ized3d_options")
+# kde_stereo_depth_v1 came with version 3 of kde-stereo-content-v1; stereo_glasses with version 29 of kde-output-device-v2,
+# stereo_sequential_displayport with version 30
+if(NOT _kwin_output_device_xml MATCHES "stereo_l_depth_graphics" OR NOT _kwin_output_device_xml MATCHES "stereo_glasses"
+   OR NOT _kwin_output_device_xml MATCHES "name=\"interlaced\" value=\"0x2000000\"" OR NOT _kwin_output_device_xml MATCHES "stereo_sequential_displayport" OR NOT _kwin_stereo_content_xml MATCHES "kde_stereo_depth_v1"
+   OR NOT _kwin_stereo_content_xml MATCHES "set_view_source")
     set(KWIN_STEREO_PROTOCOLS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/protocols/stereo)
     set(KWIN_STEREO_PROTOCOLS_IN_TREE TRUE)
 endif()
 unset(_kwin_output_device_xml)
+unset(_kwin_stereo_content_xml)
 add_feature_info(StereoProtocolsInTree KWIN_STEREO_PROTOCOLS_IN_TREE "Stereo 3D protocols from src/wayland/protocols/stereo (PlasmaWaylandProtocols has no stereo 3D additions)")
 
 set(KWIN_SCREENCAST_PROTOCOLS_DIR ${PLASMA_WAYLAND_PROTOCOLS_DIR})
@@ -389,6 +395,9 @@ if(KWIN_BUILD_GLOBALSHORTCUTS)
 endif()
 
 pkg_check_modules(libdisplayinfo REQUIRED IMPORTED_TARGET libdisplay-info>=0.2.0)
+pkg_check_modules(StereoPolicy REQUIRED IMPORTED_TARGET stereo-policy>=1.15.0)
+set(KWIN_SPARKY_STEREO_PROBLEMS_LIBRARY "" CACHE FILEPATH "Problems engine library used by the edition")
+add_feature_info(StereoPolicy StereoPolicy_FOUND "The depth of a display, one source for the desktop and the browser: libstereo-policy")
 add_feature_info(libdisplayinfo libdisplayinfo_FOUND "EDID and DisplayID library: https://gitlab.freedesktop.org/emersion/libdisplay-info")
 if (libdisplayinfo_VERSION VERSION_GREATER_EQUAL 0.4.0)
     set(HAVE_LIBDISPLAY_INFO_CTA_VIC 1)

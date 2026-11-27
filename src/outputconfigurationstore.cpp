@@ -23,6 +23,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <limits>
 #include <ranges>
 
 namespace KWin
@@ -31,8 +32,56 @@ namespace KWin
 // HDMI 3D modes are listed with the others but only ever set by the user
 static bool isStereo3D(OutputModeline::Flags flags)
 {
-    return flags.testFlag(OutputModeline::Flag::VirtualStereo) || flags.testFlag(OutputModeline::Flag::Stereo3DSideBySideHalf) || flags.testFlag(OutputModeline::Flag::Stereo3DTopAndBottom)
-        || flags.testFlag(OutputModeline::Flag::Stereo3DFramePacking) || flags.testFlag(OutputModeline::Flag::Stereo3DSideBySideFull);
+    return flags & OutputModeline::AllStereo3D || flags.testFlag(OutputModeline::Flag::VirtualStereo);
+}
+
+// USB-C 3D glasses that take their 3D picture two eyes wide, by the EDID's manufacturer and product.
+// XREAL One Pro: the EDID read from an owner's glasses on 24 Oct 2026 (PnP ID MRG, product 0x4100, the same
+// in the 2D, half, full and Real 3D modes; autotests/integration/data/xreal-one-pro-*.bin). The One and the 1S
+// are not identified yet; the USB product identifiers (0x0435 to 0x043e) belong to the IMU, not to the display.
+static const struct
+{
+    const char *pnpId;
+    uint16_t product;
+} s_stereoGlasses[] = {
+    {"MRG", 0x4100}, // XREAL One Pro
+};
+
+static bool isStereoGlasses(const Edid &edid)
+{
+    return std::ranges::any_of(s_stereoGlasses, [&edid](const auto &glasses) {
+        return edid.pnpId() == glasses.pnpId && edid.productCode() == glasses.product;
+    });
+}
+
+// the side by side (full) twin of a plain 2D mode two eyes wide: for glasses, the one 3D mode
+// chosen without the user, as a 2D desktop across their 3840x1080 shows a stretched left half to the left eye
+static std::optional<OutputModeline> glassesTwin(const OutputModeline &mode)
+{
+    if (isStereo3D(mode.flags()) || !isTwoEyesWide(mode.size())) {
+        return std::nullopt;
+    }
+    return OutputModeline(mode.size(), mode.refreshRate(), (mode.flags() & ~OutputModeline::Flags(OutputModeline::Flag::Preferred)) | OutputModeline::Flag::VirtualStereo | OutputModeline::Flag::Stereo3DSideBySideFull);
+}
+
+// The right eye first twins of rows, columns, checkerboard and frame sequential are no longer listed: the eye order
+// of an output is its one swap eyes setting, applied to every 3D mode. A twin saved by an earlier KWin is the left
+// eye first mode with the swap flipped, which draws the same picture.
+static std::optional<OutputModeline> withLeftEyeFirst(const OutputModeline &mode)
+{
+    using Flag = OutputModeline::Flag;
+    static constexpr std::pair<Flag, Flag> twins[] = {
+        {Flag::Stereo3DRowsRightFirst, Flag::Stereo3DRowsLeftFirst},
+        {Flag::Stereo3DColumnsRightFirst, Flag::Stereo3DColumnsLeftFirst},
+        {Flag::Stereo3DCheckerboardRightFirst, Flag::Stereo3DCheckerboardLeftFirst},
+        {Flag::Stereo3DSequentialRightFirst, Flag::Stereo3DSequentialLeftFirst},
+    };
+    for (const auto &[rightFirst, leftFirst] : twins) {
+        if (mode.flags() & rightFirst) {
+            return OutputModeline(mode.size(), mode.refreshRate(), (mode.flags() & ~OutputModeline::Flags(rightFirst)) | leftFirst);
+        }
+    }
+    return std::nullopt;
 }
 
 static bool canRestoreVirtualMode(BackendOutput *output, const OutputModeline &saved, bool anaglyph, bool otherStereoFormats, const std::optional<QList<CustomModeDefinition>> &customModes)
@@ -41,13 +90,17 @@ static bool canRestoreVirtualMode(BackendOutput *output, const OutputModeline &s
     if (!(saved.flags() & Flag::VirtualStereo)) {
         return false;
     }
-    const auto layouts = saved.flags() & ~(Flag::Preferred | Flag::Generated | Flag::Custom | Flag::ReducedBlanking | Flag::VirtualStereo);
+    const auto layouts = saved.flags() & ~(Flag::Preferred | Flag::Generated | Flag::Custom | Flag::ReducedBlanking | Flag::VirtualStereo | Flag::Interlaced);
     const bool anaglyphLayout = layouts == Flag::Stereo3DAnaglyphModern || layouts == Flag::Stereo3DAnaglyphCrt;
-    const bool halfLayout = layouts == Flag::Stereo3DSideBySideHalf || layouts == Flag::Stereo3DTopAndBottom;
+    // the hand-switched packings, and the side by side (full) twin of a mode two eyes wide
+    const bool halfLayout = layouts == Flag::Stereo3DSideBySideHalf || layouts == Flag::Stereo3DTopAndBottom || layouts == Flag::Stereo3DSideBySideFull;
     const bool spatialLayout = layouts == Flag::Stereo3DRowsLeftFirst || layouts == Flag::Stereo3DRowsRightFirst
         || layouts == Flag::Stereo3DColumnsLeftFirst || layouts == Flag::Stereo3DColumnsRightFirst
         || layouts == Flag::Stereo3DCheckerboardLeftFirst || layouts == Flag::Stereo3DCheckerboardRightFirst;
-    if (!(anaglyph && anaglyphLayout) && !(otherStereoFormats && (halfLayout || spatialLayout))) {
+    // frame sequential: KWin's own twins and DisplayPort's
+    const bool sequentialLayout = layouts == Flag::Stereo3DSequentialLeftFirst || layouts == Flag::Stereo3DSequentialRightFirst
+        || layouts == Flag::Stereo3DSequentialDisplayPort;
+    if (!(anaglyph && anaglyphLayout) && !(otherStereoFormats && (halfLayout || spatialLayout || sequentialLayout))) {
         return false;
     }
     if ((anaglyphLayout || spatialLayout) && output->edid().requiresYcbcr420(saved.size(), saved.refreshRate())) {
@@ -71,6 +124,23 @@ static bool canRestoreVirtualMode(BackendOutput *output, const OutputModeline &s
         baseExists |= base.match(*customModes).has_value();
     }
     return baseExists && (!spatialLayout || nativeSize);
+}
+
+// Older configurations did not carry scan type. Prefer an exact match, then recover
+// an interlaced mode only when its progressive counterpart cannot be restored.
+static std::optional<OutputModeline> restoreScanType(BackendOutput *output, const std::optional<OutputModeline> &saved, bool scanTypeKnown, bool anaglyph, bool otherStereoFormats, const std::optional<QList<CustomModeDefinition>> &customModes)
+{
+    if (!saved || scanTypeKnown || (saved->flags() & OutputModeline::Flag::Custom)) {
+        return saved;
+    }
+    const auto exists = [&](const OutputModeline &mode) {
+        return mode.match(output->modes()) || canRestoreVirtualMode(output, mode, anaglyph, otherStereoFormats, customModes);
+    };
+    if (exists(*saved)) {
+        return saved;
+    }
+    const OutputModeline interlaced(saved->size(), saved->refreshRate(), saved->flags() | OutputModeline::Flag::Interlaced);
+    return exists(interlaced) ? std::make_optional(interlaced) : saved;
 }
 
 OutputConfigurationStore::OutputConfigurationStore()
@@ -411,6 +481,9 @@ void OutputConfigurationStore::storeConfig(const QList<BackendOutput *> &allOutp
             .stereoSwapEyes = output->stereoSwapEyes(),
             .ized3dMode = output->ized3dMode(),
             .ized3dTransfer = output->ized3dTransfer(),
+            .sideBySideFullTiming = output->sideBySideFullTiming(),
+            .stereoDepthSource = output->stereoDepthSource(),
+            .stereoViewingDistance = output->stereoViewingDistance(),
             .detectedDdcCi = output->detectedDdcCi(),
             .allowDdcCi = output->allowDdcCi(),
             .maxBitsPerColor = output->maxBitsPerColor(),
@@ -422,6 +495,7 @@ void OutputConfigurationStore::storeConfig(const QList<BackendOutput *> &allOutp
             .abmLevel = output->abmLevel(),
             .anaglyph = output->anaglyph(),
             .otherStereoFormats = output->otherStereoFormats(),
+            .stereoGlasses = output->stereoGlasses(),
             .headsetView = output->isSplitEyeDisplay() ? std::make_optional(output->headsetView()) : std::nullopt,
         };
         *outputIt = SetupState{
@@ -440,7 +514,8 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
     OutputConfiguration ret;
     QList<std::pair<BackendOutput *, size_t>> priorities;
     for (const auto &[output, outputIndex] : outputMap) {
-        const OutputState &state = m_outputs[outputIndex];
+        OutputState state = m_outputs[outputIndex];
+        state.mode = restoreScanType(output, state.mode, state.modeScanTypeKnown, state.anaglyph.value_or(false), state.otherStereoFormats.value_or(false), state.customModes);
         const auto &setupState = *std::find_if(setup->outputs.begin(), setup->outputs.end(), [outputIndex = outputIndex](const auto &state) {
             return state.outputIndex == outputIndex;
         });
@@ -466,7 +541,8 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
                 // This is fallback for output configs prior to 6.6.5, which didn't have flags.
                 if (!effectiveMode) {
                     for (const auto &mode : availableModes) {
-                        if (mode->isRemoved() || isStereo3D(mode->flags())) {
+                        if (mode->isRemoved() || isStereo3D(mode->flags())
+                            || mode->flags().testFlag(OutputModeline::Flag::Interlaced) != state.mode->flags().testFlag(OutputModeline::Flag::Interlaced)) {
                             continue;
                         }
                         if (state.mode->size() == mode->size() && state.mode->refreshRate() == mode->refreshRate()) {
@@ -477,10 +553,17 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
                 }
             }
         }
+        const bool stereoGlasses = state.stereoGlasses.value_or(isStereoGlasses(output->edid()));
+        bool glassesTwinChosen = false;
         if (!effectiveMode) {
             effectiveMode = chooseMode(output)->modeline();
-            qCDebug(KWIN_OUTPUT_CONFIG, "Chose new mode for output %s: %dx%d@%u",
-                    qPrintable(state.edidIdentifier), effectiveMode->size().width(), effectiveMode->size().height(), effectiveMode->refreshRate());
+            if (const auto twin = stereoGlasses ? glassesTwin(*effectiveMode) : std::nullopt) {
+                effectiveMode = twin;
+                glassesTwinChosen = true;
+            }
+            qCDebug(KWIN_OUTPUT_CONFIG, "Chose new mode for output %s: %s%s",
+                    qPrintable(state.edidIdentifier), qPrintable(effectiveMode->name()),
+                    glassesTwinChosen ? " side by side (full), for glasses" : "");
         }
 
         *ret.changeSet(output) = OutputChangeSet{
@@ -521,6 +604,9 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
             .stereoSwapEyes = state.stereoSwapEyes,
             .ized3dMode = state.ized3dMode,
             .ized3dTransfer = state.ized3dTransfer,
+            .sideBySideFullTiming = state.sideBySideFullTiming,
+            .stereoDepthSource = state.stereoDepthSource,
+            .stereoViewingDistance = state.stereoViewingDistance,
             .detectedDdcCi = state.detectedDdcCi,
             .allowDdcCi = state.allowDdcCi,
             .maxBitsPerColor = state.maxBitsPerColor,
@@ -532,7 +618,8 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
             .autoBrightnessCurve = state.autoBrightnessCurve,
             .abmLevel = state.abmLevel,
             .anaglyph = state.anaglyph,
-            .otherStereoFormats = output->initialVirtualMode() ? output->isSplitEyeDisplay() : state.otherStereoFormats,
+            .otherStereoFormats = output->initialVirtualMode() ? output->isSplitEyeDisplay() : (glassesTwinChosen ? std::optional<bool>(true) : state.otherStereoFormats),
+            .stereoGlasses = stereoGlasses,
             .headsetView = state.headsetView,
         };
     }
@@ -635,7 +722,8 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
 
         const auto outputIndex = findOutputIndex(output, outputs);
         const bool enable = kscreenChangeSet.enabled.value_or(!isLidClosed || !output->isInternal() || outputs.size() == 1);
-        const OutputState existingData = outputIndex ? m_outputs[*outputIndex] : OutputState{};
+        OutputState existingData = outputIndex ? m_outputs[*outputIndex] : OutputState{};
+        existingData.mode = restoreScanType(output, existingData.mode, existingData.modeScanTypeKnown, existingData.anaglyph.value_or(false), existingData.otherStereoFormats.value_or(false), existingData.customModes);
 
         std::optional<OutputModeline> modeline = output->initialVirtualMode();
         if (!modeline && existingData.mode && canRestoreVirtualMode(output, *existingData.mode, existingData.anaglyph.value_or(false), existingData.otherStereoFormats.value_or(false), existingData.customModes)) {
@@ -658,7 +746,8 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
                 // This is fallback for output configs prior to 6.6.5, which didn't have flags.
                 if (!modeline) {
                     for (const auto &mode : availableModes) {
-                        if (mode->isRemoved() || isStereo3D(mode->flags())) {
+                        if (mode->isRemoved() || isStereo3D(mode->flags())
+                            || mode->flags().testFlag(OutputModeline::Flag::Interlaced) != existingData.mode->flags().testFlag(OutputModeline::Flag::Interlaced)) {
                             continue;
                         }
                         if (existingData.mode->size() == mode->size() && existingData.mode->refreshRate() == mode->refreshRate()) {
@@ -676,8 +765,14 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
                 }
             }
         }
+        const bool stereoGlasses = existingData.stereoGlasses.value_or(isStereoGlasses(output->edid()));
+        bool glassesTwinChosen = false;
         if (!modeline) {
             modeline = chooseMode(output)->modeline();
+            if (const auto twin = stereoGlasses ? glassesTwin(*modeline) : std::nullopt) {
+                modeline = twin;
+                glassesTwinChosen = true;
+            }
         }
 
         const auto changeset = ret.changeSet(output);
@@ -707,6 +802,9 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
             .stereoSwapEyes = existingData.stereoSwapEyes.value_or(false),
             .ized3dMode = existingData.ized3dMode.value_or(Ized3dMode::CF),
             .ized3dTransfer = existingData.ized3dTransfer.value_or(Ized3dTransfer::Linear),
+            .sideBySideFullTiming = existingData.sideBySideFullTiming.value_or(SideBySideFullTiming::WholeLineDoubled),
+            .stereoDepthSource = existingData.stereoDepthSource.value_or(StereoDepthSource::DesktopAndContent),
+            .stereoViewingDistance = existingData.stereoViewingDistance.value_or(0),
             .detectedDdcCi = existingData.detectedDdcCi.value_or(false),
             .allowDdcCi = existingData.allowDdcCi.value_or(!output->isDdcCiKnownBroken()),
             .maxBitsPerColor = existingData.maxBitsPerColor,
@@ -719,7 +817,8 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
             .autoBrightnessCurve = existingData.autoBrightnessCurve,
             .abmLevel = existingData.abmLevel.value_or(0),
             .anaglyph = existingData.anaglyph.value_or(false),
-            .otherStereoFormats = output->initialVirtualMode() ? output->isSplitEyeDisplay() : existingData.otherStereoFormats.value_or(output->otherStereoFormats()),
+            .otherStereoFormats = output->initialVirtualMode() ? output->isSplitEyeDisplay() : (glassesTwinChosen || existingData.otherStereoFormats.value_or(output->otherStereoFormats())),
+            .stereoGlasses = stereoGlasses,
         };
         if (setupState) {
             priority = std::max(setupState->priority + 1, priority);
@@ -844,6 +943,10 @@ double OutputConfigurationStore::chooseScale(BackendOutput *output, const QSize 
             // laptop screens: usually closer to the face than desktop monitors
             targetDpi = 125;
             minSize = 800;
+        } else if (std::min(output->physicalSize().width(), output->physicalSize().height()) > 90) {
+            // tablets and handhelds: closer than laptops, but need a larger minimum size than phones
+            targetDpi = 130;
+            minSize = 720;
         } else {
             // phone screens: even closer than laptops
             targetDpi = 150;
@@ -887,6 +990,14 @@ double OutputConfigurationStore::chooseScale(BackendOutput *output, const QSize 
         if (std::abs(integerScale - scale) < 0.06) {
             scale = integerScale;
         }
+    }
+
+    // A built-in panel of full HD or more that is at least as dense as a 14 inch full HD
+    // one (150 dpi is full HD at 14.7 inches) is hard to read at 100 %, and a person who
+    // cannot read the screen cannot reach the setting that changes it: never below 125 %.
+    const bool fullHdOrMore = std::max(modeSize.width(), modeSize.height()) >= 1920 && std::min(modeSize.width(), modeSize.height()) >= 1080;
+    if (output->isInternal() && fullHdOrMore && std::min(dpiX, dpiY) >= 150) {
+        scale = std::max(scale, 1.25);
     }
 
     return scale;
@@ -1111,7 +1222,8 @@ void OutputConfigurationStore::load()
             const auto flags = OutputModeline::Flags(obj["flags"].toInt(0));
             if (width > 0 && height > 0 && refreshRate > 0) {
                 state.mode = OutputModeline(QSize(width, height), refreshRate, flags);
-                qCDebug(KWIN_OUTPUT_CONFIG, "Read mode %dx%d@%u for output %s", width, height, refreshRate, qPrintable(state.edidIdentifier));
+                state.modeScanTypeKnown = obj["interlaced"].isBool() || flags.testFlag(OutputModeline::Flag::Interlaced);
+                qCDebug(KWIN_OUTPUT_CONFIG, "Read mode %s for output %s", qPrintable(state.mode->name()), qPrintable(state.edidIdentifier));
             }
         }
         if (const auto it = data.find("scale"); it != data.end()) {
@@ -1272,6 +1384,24 @@ void OutputConfigurationStore::load()
                 state.ized3dTransfer = Ized3dTransfer(value);
             }
         }
+        if (const auto it = data.find("sideBySideFullTiming"); it != data.end()) {
+            const int value = it->toInt(-1);
+            if (value >= 0 && value <= int(SideBySideFullTiming::BlankingKept)) {
+                state.sideBySideFullTiming = SideBySideFullTiming(value);
+            }
+        }
+        if (const auto it = data.find("stereoDepthSource"); it != data.end()) {
+            const int value = it->toInt(-1);
+            if (value >= 0 && value <= int(StereoDepthSource::DesktopAndContent)) {
+                state.stereoDepthSource = StereoDepthSource(value);
+            }
+        }
+        if (const auto it = data.find("stereoViewingDistance"); it != data.end()) {
+            const int value = it->toInt(-1);
+            if (value >= 0 && value <= std::numeric_limits<uint16_t>::max()) {
+                state.stereoViewingDistance = value;
+            }
+        }
         if (const auto it = data.find("stereoSwapEyes"); it != data.end() && it->isBool()) {
             state.stereoSwapEyes = it->toBool();
         }
@@ -1338,10 +1468,19 @@ void OutputConfigurationStore::load()
         if (data.value("otherStereoFormats").isBool()) {
             state.otherStereoFormats = data.value("otherStereoFormats").toBool();
         }
+        if (data.value("stereoGlasses").isBool()) {
+            state.stereoGlasses = data.value("stereoGlasses").toBool();
+        }
         if (const auto it = data.find("abmLevel"); it != data.end()) {
             const int level = it->toInt(-1);
             if (level >= 0 && level <= 4) {
                 state.abmLevel = level;
+            }
+        }
+        if (state.mode) {
+            if (const auto leftFirst = withLeftEyeFirst(*state.mode)) {
+                state.mode = *leftFirst;
+                state.stereoSwapEyes = !state.stereoSwapEyes.value_or(false);
             }
         }
         outputDatas.push_back(state);
@@ -1505,6 +1644,9 @@ void OutputConfigurationStore::save()
             mode["height"] = output.mode->size().height();
             mode["refreshRate"] = int(output.mode->refreshRate());
             mode["flags"] = int(output.mode->flags());
+            if (output.modeScanTypeKnown) {
+                mode["interlaced"] = output.mode->flags().testFlag(OutputModeline::Flag::Interlaced);
+            }
             o["mode"] = mode;
         }
         if (output.scaleSetting) {
@@ -1626,6 +1768,15 @@ void OutputConfigurationStore::save()
         if (output.ized3dTransfer) {
             o["ized3dTransfer"] = int(*output.ized3dTransfer);
         }
+        if (output.sideBySideFullTiming) {
+            o["sideBySideFullTiming"] = int(*output.sideBySideFullTiming);
+        }
+        if (output.stereoDepthSource) {
+            o["stereoDepthSource"] = int(*output.stereoDepthSource);
+        }
+        if (output.stereoViewingDistance) {
+            o["stereoViewingDistance"] = int(*output.stereoViewingDistance);
+        }
         if (output.stereoSwapEyes) {
             o["stereoSwapEyes"] = *output.stereoSwapEyes;
         }
@@ -1683,6 +1834,9 @@ void OutputConfigurationStore::save()
         }
         if (output.otherStereoFormats) {
             o["otherStereoFormats"] = *output.otherStereoFormats;
+        }
+        if (output.stereoGlasses) {
+            o["stereoGlasses"] = *output.stereoGlasses;
         }
         if (output.abmLevel.has_value()) {
             o["abmLevel"] = int(*output.abmLevel);

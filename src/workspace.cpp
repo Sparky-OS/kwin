@@ -56,6 +56,8 @@
 #include "tiles/tilemanager.h"
 #include "useractions.h"
 #include "utils/envvar.h"
+#include "utils/stereoreplicaproblems.h"
+#include "core/renderbackend.h"
 #include "utils/kernel.h"
 #include "utils/lightsensor.h"
 #include "utils/orientationsensor.h"
@@ -69,6 +71,7 @@
 #include "group.h"
 #include "netinfo.h"
 #include "utils/xcbutils.h"
+#include "x11stereochildren.h"
 #include "x11window.h"
 #include <KStartupInfo>
 #endif
@@ -165,6 +168,7 @@ Workspace::Workspace()
     connect(this, &Workspace::configChanged, m_decorationBridge.get(), &Decoration::DecorationBridge::reconfigure);
 
     new DBusInterface(this);
+    new StereoDepthDBusInterface(this);
     m_outline = std::make_unique<Outline>();
 
     m_dpmsTimer.setSingleShot(true);
@@ -499,8 +503,16 @@ Workspace::~Workspace()
     }
     m_tileManagers.clear();
 
-    for (LogicalOutput *output : std::as_const(m_outputs)) {
+    // Remove the outputs the way updateOutputs() removes an output that went away: outputRemoved is
+    // emitted for an output that outputs() and outputOrder() no longer list, and the outputs are
+    // unreferenced only after the last outputRemoved, so a listener that walks the outputs in its
+    // answer meets no freed output.
+    const QList<LogicalOutput *> outputs = std::exchange(m_outputs, {});
+    m_outputOrder.clear();
+    for (LogicalOutput *output : outputs) {
         Q_EMIT outputRemoved(output);
+    }
+    for (LogicalOutput *output : outputs) {
         output->backendOutput()->unref();
         output->unref();
     }
@@ -591,7 +603,24 @@ OutputConfigurationError Workspace::applyOutputConfiguration(OutputConfiguration
     }
     auto error = kwinApp()->outputBackend()->applyOutputChanges(config);
     if (error != OutputConfigurationError::None) {
+        for (BackendOutput *output : backendOutputs) {
+            const auto change = config.changeSet(output);
+            qCDebug(KWIN_CORE) << "stereo-replica: rejected configuration" << output->name()
+                              << change->enabled.value_or(output->isEnabled())
+                              << change->replicationSource.value_or(output->replicationSource())
+                              << int(effectiveMode(output).flags());
+            if (change->enabled.value_or(output->isEnabled())
+                && !change->replicationSource.value_or(output->replicationSource()).isEmpty()
+                && (effectiveMode(output).flags() & OutputModeline::AllStereo3D)) {
+                const bool software = Compositor::self() && Compositor::self()->backend()
+                    && Compositor::self()->backend()->compositingType() == QPainterCompositing;
+                setStereoReplicaConfigurationProblem(output, software ? StereoReplicaFailure::Renderer : StereoReplicaFailure::EyeBuffer, effectiveUuid(output));
+            }
+        }
         return error;
+    }
+    for (BackendOutput *output : backendOutputs) {
+        setStereoReplicaConfigurationProblem(output, std::nullopt, output->uuid());
     }
     updateOutputs();
     m_outputConfigStore->storeConfig(backendOutputs, m_lidSwitchTracker->isLidClosed());
@@ -1485,6 +1514,9 @@ void Workspace::updateOutputs()
         } else {
             m_outputs.push_back(*existing);
         }
+        m_outputs.back()->m_stereoReplicas = std::ranges::any_of(availableOutputs, [output](BackendOutput *replica) {
+            return replica->isEnabled() && replica->replicationSource() == output->uuid() && replica->hasStereoEyes();
+        });
         // update geometry
         m_outputs.back()->setData(output->position() - topLeftMostCoordinates, output->viewSize(),
                                   output->refreshRate(), output->transform(), output->scale(),
@@ -1494,11 +1526,13 @@ void Workspace::updateOutputs()
         }
     }
 
-    if (!m_activeOutput) {
-        setActiveOutput(m_outputs[0]);
-    }
-
+    // the screen marked main in Display Settings (the front of the order of priorities) is the first active output, not the
+    // first the backend lists
     updateOutputOrder();
+
+    if (!m_activeOutput) {
+        setActiveOutput(firstOutput());
+    }
 
     const QSet<LogicalOutput *> oldOutputsSet(oldLogicalOutputs.constBegin(), oldLogicalOutputs.constEnd());
     const QSet<LogicalOutput *> outputsSet(m_outputs.constBegin(), m_outputs.constEnd());
@@ -2009,6 +2043,9 @@ QString Workspace::supportInformation() const
                                .arg(output->physicalSize().width())
                                .arg(output->physicalSize().height()));
             support.append(QStringLiteral("Scale: %1\n").arg(output->scale()));
+            if (const auto mode = output->currentMode()) {
+                support.append(QStringLiteral("Mode: %1\n").arg(mode->name()));
+            }
             support.append(QStringLiteral("Refresh Rate: %1\n").arg(output->refreshRate()));
             QString vrr = QStringLiteral("incapable");
             if (output->capabilities() & BackendOutput::Capability::Vrr) {
@@ -2188,6 +2225,28 @@ X11Window *Workspace::findClient(xcb_window_t w) const
     return findClient([w](const X11Window *c) {
         return c->window() == w;
     });
+}
+
+X11Window *Workspace::findStereoChildOwner(xcb_window_t w) const
+{
+    for (Window *window : std::as_const(m_windows)) {
+        X11Window *x11Window = qobject_cast<X11Window *>(window);
+        if (x11Window && x11Window->stereoChildren() && x11Window->stereoChildren()->owns(w)) {
+            return x11Window;
+        }
+    }
+    return nullptr;
+}
+
+X11Window *Workspace::findStereoChildParent(xcb_window_t w) const
+{
+    for (Window *window : std::as_const(m_windows)) {
+        X11Window *x11Window = qobject_cast<X11Window *>(window);
+        if (x11Window && x11Window->stereoChildren() && x11Window->stereoChildren()->isParentOfChild(w)) {
+            return x11Window;
+        }
+    }
+    return nullptr;
 }
 #endif
 
@@ -2409,7 +2468,7 @@ void Workspace::desktopResized(const QHash<Window *, LogicalOutput *> &oldOutput
     rearrange(oldOutputs);
 
     if (!m_outputs.contains(m_activeOutput)) {
-        setActiveOutput(m_outputs[0]);
+        setActiveOutput(firstOutput());
     }
 
     const auto stack = stackingOrder();
@@ -2718,6 +2777,14 @@ void Workspace::updateOutputOrder()
 QList<LogicalOutput *> Workspace::outputOrder() const
 {
     return m_outputOrder;
+}
+
+LogicalOutput *Workspace::firstOutput() const
+{
+    if (!m_outputOrder.isEmpty()) {
+        return m_outputOrder.front();
+    }
+    return m_outputs.isEmpty() ? nullptr : m_outputs[0];
 }
 
 LogicalOutput *Workspace::activeOutput() const

@@ -32,6 +32,7 @@
 #include "workspace.h"
 
 #include <QPainter>
+#include <QScopeGuard>
 #include <algorithm>
 #include <functional>
 #include <numeric>
@@ -106,16 +107,26 @@ bool screenShotIsStereo(LogicalOutput *screen)
     return screen->hasStereoEyes() || showsStereoContent(screen->geometryF());
 }
 
-bool screenShotIsStereo(const Rect &area)
+bool screenShotHasStereoOutput(const Rect &area)
 {
     return std::ranges::any_of(workspace()->outputs(), [&area](LogicalOutput *output) {
         return output->hasStereoEyes() && output->geometry().intersects(area);
-    }) || showsStereoContent(RectF(area));
+    });
+}
+
+bool screenShotHasStereoOutput(Window *window)
+{
+    return screenShotHasStereoOutput(window->frameGeometry().toAlignedRect());
+}
+
+bool screenShotIsStereo(const Rect &area)
+{
+    return screenShotHasStereoOutput(area) || showsStereoContent(RectF(area));
 }
 
 bool screenShotIsStereo(Window *window)
 {
-    return window->holdsStereoContent();
+    return screenShotHasStereoOutput(window) || window->holdsStereoContent();
 }
 
 class StereoCaptureScope
@@ -141,6 +152,8 @@ static QImage stereoImage(const QImage &left, const QImage &right)
     Q_ASSERT(left.size() == right.size());
     QImage image(QSize(left.width() * 2, left.height()), left.format());
     QPainter painter(&image);
+    // each eye as it is, its transparent pixels too: the new picture's memory holds anything
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
     painter.drawImage(QPoint(0, 0), left);
     painter.drawImage(QPoint(left.width(), 0), right);
     painter.end();
@@ -219,6 +232,12 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(LogicalOutput *screen, S
     sceneView.setViewport(screen->geometryF());
     sceneView.setScale(scale);
     sceneView.prePaint();
+    const auto postPaint = qScopeGuard([&sceneView] {
+        sceneView.postPaint();
+    });
+    if (!context->makeCurrent()) {
+        return std::nullopt;
+    }
     ItemRenderer *renderer = kwinApp()->scene()->renderer();
     QImage snapshot;
     const bool stereo = screenShotIsStereo(screen);
@@ -230,7 +249,6 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(LogicalOutput *screen, S
     } else {
         sceneView.paint(beginInfo->renderTarget, QPoint(), fullDamage);
     }
-    sceneView.postPaint();
     if (!layer.endFrame(fullDamage, fullDamage, nullptr)) {
         return std::nullopt;
     }
@@ -294,6 +312,12 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(const Rect &area, Screen
     sceneView.setViewport(area);
     sceneView.setScale(scale);
     sceneView.prePaint();
+    const auto postPaint = qScopeGuard([&sceneView] {
+        sceneView.postPaint();
+    });
+    if (!context->makeCurrent()) {
+        return std::nullopt;
+    }
     ItemRenderer *renderer = kwinApp()->scene()->renderer();
     QImage snapshot;
     const bool stereo = screenShotIsStereo(area);
@@ -305,7 +329,6 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(const Rect &area, Screen
     } else {
         sceneView.paint(beginInfo->renderTarget, QPoint(), fullDamage);
     }
-    sceneView.postPaint();
     if (!layer.endFrame(fullDamage, fullDamage, nullptr)) {
         return std::nullopt;
     }
@@ -315,6 +338,42 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(const Rect &area, Screen
 
     snapshot.setDevicePixelRatio(scale);
     return snapshot;
+}
+
+std::optional<QImage> ScreenShotManager::takeStereoScreenShotWorkspace(ScreenShotFlags flags, std::optional<pid_t> pidToHide)
+{
+    const auto outputs = workspace()->outputs();
+    if (outputs.isEmpty()) {
+        return std::nullopt;
+    }
+    Rect geometry = outputs.front()->geometry();
+    for (LogicalOutput *output : outputs | std::views::drop(1)) {
+        geometry = geometry.united(output->geometry());
+    }
+    const qreal scale = flags & ScreenShotNativeResolution
+        ? std::ranges::max(outputs, {}, &LogicalOutput::scale)->scale()
+        : 1.0;
+    const QSize eyeSize(qRound(geometry.width() * scale), qRound(geometry.height() * scale));
+    QImage result(QSize(eyeSize.width() * 2, eyeSize.height()), QImage::Format_ARGB32_Premultiplied);
+    result.fill(Qt::transparent);
+    QPainter painter(&result);
+    for (LogicalOutput *output : outputs) {
+        const auto image = takeScreenShot(output, flags, pidToHide);
+        if (!image) {
+            return std::nullopt;
+        }
+        const int sourceWidth = image->width() / (screenShotIsStereo(output) ? 2 : 1);
+        const QRectF leftSource(0, 0, sourceWidth, image->height());
+        const QRectF rightSource(output->hasStereoEyes() ? sourceWidth : 0, 0, sourceWidth, image->height());
+        const Rect section = output->geometry();
+        const QRect target(qRound((section.x() - geometry.x()) * scale), qRound((section.y() - geometry.y()) * scale),
+                           qRound(section.width() * scale), qRound(section.height() * scale));
+        painter.drawImage(target, *image, leftSource);
+        painter.drawImage(target.translated(eyeSize.width(), 0), *image, rightSource);
+    }
+    painter.end();
+    result.setDevicePixelRatio(scale);
+    return result;
 }
 
 std::optional<QImage> ScreenShotManager::takeScreenShotWorkspace(ScreenShotFlags flags, std::optional<pid_t> pidToHide)

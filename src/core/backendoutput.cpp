@@ -277,6 +277,16 @@ bool BackendOutput::hasStereoEyes() const
     return false;
 }
 
+void BackendOutput::setReplicatesEyes(bool replicates)
+{
+    m_replicatesEyes = replicates;
+}
+
+bool BackendOutput::replicatesEyes() const
+{
+    return m_replicatesEyes;
+}
+
 bool BackendOutput::frameSequentialNeedsNewFrame() const
 {
     return true;
@@ -330,7 +340,9 @@ QSize BackendOutput::viewSize() const
 QSize BackendOutput::viewSizeForMode(const OutputModeline &mode) const
 {
     const QSize size = mode.size();
-    if (isSplitEyeDisplay() && mode.flags().testFlag(OutputModeline::Flag::Stereo3DSideBySideHalf)) {
+    // the side by side (full) twin of a mode two eyes wide: the desktop is one eye, each half of the frame
+    const bool twoEyesWide = mode.flags().testFlag(OutputModeline::Flag::VirtualStereo) && mode.flags().testFlag(OutputModeline::Flag::Stereo3DSideBySideFull);
+    if (twoEyesWide || (isSplitEyeDisplay() && mode.flags().testFlag(OutputModeline::Flag::Stereo3DSideBySideHalf))) {
         return QSize(size.width() / 2, size.height());
     }
     return size;
@@ -353,6 +365,7 @@ void BackendOutput::initializeVirtualOutput(const VirtualOutputProperties &prope
     information.physicalSize = properties.physicalSize;
     information.edid = Edid(QByteArrayView(), properties.name.toUtf8());
     information.splitEyeDisplay = properties.splitEye;
+    information.networked = properties.networked;
     information.initialVirtualMode = modeline;
     if (properties.splitEye) {
         information.capabilities |= Capability::VirtualStereo;
@@ -415,6 +428,7 @@ void BackendOutput::applyChanges(const OutputConfiguration &config)
     next.rgbRange = props->rgbRange.value_or(m_state.rgbRange);
     next.anaglyph = props->anaglyph.value_or(m_state.anaglyph);
     next.otherStereoFormats = props->otherStereoFormats.value_or(m_state.otherStereoFormats);
+    next.stereoGlasses = props->stereoGlasses.value_or(m_state.stereoGlasses);
     next.autoRotatePolicy = props->autoRotationPolicy.value_or(m_state.autoRotatePolicy);
     next.iccProfilePath = props->iccProfilePath.value_or(m_state.iccProfilePath);
     if (props->iccProfilePath) {
@@ -431,6 +445,9 @@ void BackendOutput::applyChanges(const OutputConfiguration &config)
     next.stereoSwapEyes = props->stereoSwapEyes.value_or(m_state.stereoSwapEyes);
     next.ized3dMode = props->ized3dMode.value_or(m_state.ized3dMode);
     next.ized3dTransfer = props->ized3dTransfer.value_or(m_state.ized3dTransfer);
+    next.sideBySideFullTiming = props->sideBySideFullTiming.value_or(m_state.sideBySideFullTiming);
+    next.stereoDepthSource = props->stereoDepthSource.value_or(m_state.stereoDepthSource);
+    next.stereoViewingDistance = props->stereoViewingDistance.value_or(m_state.stereoViewingDistance);
     next.priority = props->priority.value_or(m_state.priority);
     next.deviceOffset = props->deviceOffset.value_or(m_state.deviceOffset);
     next.headsetView = props->headsetView.value_or(m_state.headsetView);
@@ -558,6 +575,12 @@ void BackendOutput::setState(const State &state)
     if (oldState.ized3dMode != state.ized3dMode || oldState.ized3dTransfer != state.ized3dTransfer) {
         Q_EMIT ized3dOptionsChanged();
     }
+    if (oldState.sideBySideFullTiming != state.sideBySideFullTiming) {
+        Q_EMIT sideBySideFullTimingChanged();
+    }
+    if (oldState.stereoDepthSource != state.stereoDepthSource || oldState.stereoViewingDistance != state.stereoViewingDistance) {
+        Q_EMIT stereoDepthChanged();
+    }
     // detectedDdcCi is ignored here, it should result in capabilitiesChanged() instead
     if (oldState.allowDdcCi != state.allowDdcCi) {
         Q_EMIT allowDdcCiChanged();
@@ -596,6 +619,9 @@ void BackendOutput::setState(const State &state)
     if (oldState.anaglyph != state.anaglyph || oldState.otherStereoFormats != state.otherStereoFormats) {
         Q_EMIT stereoFormatsChanged();
     }
+    if (oldState.stereoGlasses != state.stereoGlasses) {
+        Q_EMIT stereoGlassesChanged();
+    }
     if (oldState.abmLevel != state.abmLevel) {
         Q_EMIT abmLevelChanged();
     }
@@ -630,6 +656,11 @@ uint32_t BackendOutput::overscan() const
 VrrPolicy BackendOutput::vrrPolicy() const
 {
     return m_state.vrrPolicy;
+}
+
+bool BackendOutput::isNetworked() const
+{
+    return m_information.networked;
 }
 
 bool BackendOutput::isPlaceholder() const
@@ -838,6 +869,30 @@ Ized3dTransfer BackendOutput::ized3dTransfer() const
     return m_state.ized3dTransfer;
 }
 
+SideBySideFullTiming BackendOutput::sideBySideFullTiming() const
+{
+    return m_state.sideBySideFullTiming;
+}
+
+StereoDepthSource BackendOutput::stereoDepthSource() const
+{
+    return m_state.stereoDepthSource;
+}
+
+uint32_t BackendOutput::stereoViewingDistance() const
+{
+    return m_state.stereoViewingDistance;
+}
+
+std::optional<StereoDepthCoding> BackendOutput::stereoDepthCoding() const
+{
+    const auto mode = m_state.currentMode;
+    if (!mode || !(mode->flags() & (OutputModeline::Flag::Stereo3DLDepth | OutputModeline::Flag::Stereo3DLDepthGraphics))) {
+        return std::nullopt;
+    }
+    return StereoDepthCoding(mode->size(), physicalSize(), m_state.stereoViewingDistance);
+}
+
 bool BackendOutput::isStereoPair() const
 {
     return m_state.stereoPairMode != StereoPairMode::None && !m_state.stereoPartner.isEmpty();
@@ -977,6 +1032,11 @@ bool BackendOutput::anaglyph() const
 bool BackendOutput::otherStereoFormats() const
 {
     return m_state.otherStereoFormats;
+}
+
+bool BackendOutput::stereoGlasses() const
+{
+    return m_state.stereoGlasses;
 }
 
 uint32_t BackendOutput::abmLevel() const

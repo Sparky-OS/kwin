@@ -11,6 +11,7 @@
 #include "headsetview.h"
 
 #include "output.h"
+#include "stereodepthcoding.h"
 
 class QJsonArray;
 
@@ -86,6 +87,9 @@ public:
         VirtualStereo = 1 << 19,
         StereoSwapEyes = 1 << 20,
         Ized3dOptions = 1 << 21,
+        SideBySideFullTiming = 1 << 22,
+        StereoDepth = 1 << 23,
+        StereoGlasses = 1 << 24,
     };
     Q_DECLARE_FLAGS(Capabilities, Capability)
 
@@ -178,6 +182,13 @@ public:
      * Returns @c true if the output sends separate images to the viewer's eyes.
      */
     virtual bool hasStereoEyes() const;
+    /**
+     * Set while this output shows the eyes of another output's scene by copying them (see
+     * StereoEyePair): the picture then holds the pointer and any overlay already, so the
+     * output uses its primary plane only, as an output with stereo eyes does.
+     */
+    void setReplicatesEyes(bool replicates);
+    bool replicatesEyes() const;
 
     /**
      * Returns whether the next frame-sequential refresh is the first eye of a pair.
@@ -250,6 +261,7 @@ public:
     RgbRange rgbRange() const;
 
     bool isPlaceholder() const;
+    bool isNetworked() const;
     bool isNonDesktop() const;
     OutputTransform panelOrientation() const;
     bool wideColorGamut() const;
@@ -305,6 +317,17 @@ public:
     bool stereoSwapEyes() const;
     Ized3dMode ized3dMode() const;
     Ized3dTransfer ized3dTransfer() const;
+    SideBySideFullTiming sideBySideFullTiming() const;
+    StereoDepthSource stereoDepthSource() const;
+    /**
+     * The viewer's distance from the screen in centimetres for the 3D metadata of a picture
+     * and depth mode, 0 to derive it from the display's size.
+     */
+    uint32_t stereoViewingDistance() const;
+    /**
+     * How the depth picture of the current mode is coded, when it is a picture and depth mode.
+     */
+    std::optional<StereoDepthCoding> stereoDepthCoding() const;
     uint32_t maxBitsPerColor() const;
     struct BpcRange
     {
@@ -368,6 +391,12 @@ public:
 
     bool anaglyph() const;
     bool otherStereoFormats() const;
+    /**
+     * USB-C 3D glasses that show a picture two eyes wide as two eyes: a 2D mode of that shape
+     * comes up as its side by side (full) twin when no saved mode fits. On by default for the
+     * glasses the output configuration store knows by their EDID, off for every other output.
+     */
+    bool stereoGlasses() const;
     uint32_t abmLevel() const;
 
 Q_SIGNALS:
@@ -436,6 +465,8 @@ Q_SIGNALS:
     void stereoPairChanged();
     void stereoSwapEyesChanged();
     void ized3dOptionsChanged();
+    void sideBySideFullTimingChanged();
+    void stereoDepthChanged();
     void allowDdcCiChanged();
     void maxBitsPerColorChanged();
     void edrPolicyChanged();
@@ -445,9 +476,11 @@ Q_SIGNALS:
     void hdrIccProfilePathChanged();
     void hdrColorProfileSourceChanged();
     void stereoFormatsChanged();
+    void stereoGlassesChanged();
     void abmLevelChanged();
 
 protected:
+    bool m_replicatesEyes = false;
     struct Information
     {
         QString name;
@@ -463,6 +496,7 @@ protected:
         bool internal = false;
         bool placeholder = false;
         bool nonDesktop = false;
+        bool networked = false;
         QByteArray mstPath;
         std::optional<double> maxPeakBrightness;
         std::optional<double> maxAverageBrightness;
@@ -528,6 +562,9 @@ protected:
         bool stereoSwapEyes = false;
         Ized3dMode ized3dMode = Ized3dMode::CF;
         Ized3dTransfer ized3dTransfer = Ized3dTransfer::Linear;
+        SideBySideFullTiming sideBySideFullTiming = SideBySideFullTiming::WholeLineDoubled;
+        StereoDepthSource stereoDepthSource = StereoDepthSource::DesktopAndContent;
+        uint32_t stereoViewingDistance = 0;
         bool detectedDdcCi = false;
         bool allowDdcCi = true;
         uint32_t maxBitsPerColor = 0;
@@ -544,6 +581,7 @@ protected:
         uint32_t abmLevel = 0;
         bool anaglyph = false;
         bool otherStereoFormats = false;
+        bool stereoGlasses = false;
         HeadsetView headsetView;
     };
 

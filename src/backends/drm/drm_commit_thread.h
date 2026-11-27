@@ -36,7 +36,7 @@ public:
     void setPendingCommit(std::unique_ptr<DrmLegacyCommit> &&commit);
 
     void setModeInfo(uint32_t maximum, std::chrono::nanoseconds vblankTime);
-    void pageFlipped(std::chrono::nanoseconds timestamp);
+    void pageFlipped(std::chrono::nanoseconds timestamp, const DrmCommit *commit = nullptr);
     bool pageflipsPending();
     /**
      * @return how long before the desired presentation timestamp the commit has to be added
@@ -62,6 +62,7 @@ private:
     TimePoint m_targetPageflipTime;
     TimePoint m_lastCommitTime;
     std::chrono::nanoseconds m_minVblankInterval;
+    std::chrono::nanoseconds m_vblankTime{0};
     std::vector<std::unique_ptr<DrmAtomicCommit>> m_commitsToDelete;
     bool m_vrr = false;
     bool m_tearing = false;

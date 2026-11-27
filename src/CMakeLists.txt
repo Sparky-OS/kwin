@@ -42,9 +42,11 @@ target_sources(kwin PRIVATE
     appmenu.cpp
     client_machine.cpp
     compositor.cpp
+    utils/stereoreplicaproblems.cpp
     core/backendoutput.cpp
     core/colorlut3d.cpp
     core/colorpipeline.cpp
+    core/colorconversion.cpp
     core/colorpipelinestage.cpp
     core/colorspace.cpp
     core/colortransformation.cpp
@@ -61,6 +63,7 @@ target_sources(kwin PRIVATE
     core/output.cpp
     core/outputbackend.cpp
     core/outputconfiguration.cpp
+    core/stereodepthcoding.cpp
     core/outputlayer.cpp
     core/rect.cpp
     core/region.cpp
@@ -190,6 +193,8 @@ target_sources(kwin PRIVATE
     scene/scene.cpp
     scene/shadowitem.cpp
     scene/stereodepth.cpp
+    scene/stereodepthstates.cpp
+    scene/stereodepthestimator.cpp
     scene/surfaceitem.cpp
     scene/surfaceitem_internal.cpp
     scene/surfaceitem_wayland.cpp
@@ -205,6 +210,7 @@ target_sources(kwin PRIVATE
     scripting/scriptedeffect.cpp
     scripting/scriptedquicksceneeffect.cpp
     scripting/scripting.cpp
+    scripting/stereorotation.cpp
     scripting/scripting_logging.cpp
     scripting/scriptingutils.cpp
     scripting/shortcuthandler.cpp
@@ -248,6 +254,11 @@ target_sources(kwin PRIVATE
     xxpipv1window.cpp
 )
 
+if(KWIN_SPARKY_STEREO_PROBLEMS_LIBRARY)
+    set_source_files_properties(utils/stereoreplicaproblems.cpp PROPERTIES
+        COMPILE_DEFINITIONS "KWIN_SPARKY_STEREO_PROBLEMS_LIBRARY=\"${KWIN_SPARKY_STEREO_PROBLEMS_LIBRARY}\"")
+endif()
+
 target_link_libraries(kwin
     PUBLIC
         Qt::DBus
@@ -287,6 +298,7 @@ target_link_libraries(kwin
         Threads::Threads
         lcms2::lcms2
         PkgConfig::libdisplayinfo
+        PkgConfig::StereoPolicy
 )
 
 if (TARGET K::KGlobalAccelD)
@@ -304,6 +316,7 @@ if (KWIN_BUILD_X11)
             syncalarmx11filter.cpp
             window_property_notify_x11_filter.cpp
             x11eventfilter.cpp
+            x11stereochildren.cpp
             x11window.cpp
     )
     target_link_libraries(kwin
@@ -346,6 +359,7 @@ qt_add_dbus_adaptor(kwin_dbus_SRCS ${kwin_effects_dbus_xml} effect/effecthandler
 qt_add_dbus_adaptor(kwin_dbus_SRCS org.kde.KWin.VirtualDesktopManager.xml dbusinterface.h KWin::VirtualDesktopManagerDBusInterface)
 qt_add_dbus_adaptor(kwin_dbus_SRCS org.kde.KWin.Session.xml sm.h KWin::SessionManager)
 qt_add_dbus_adaptor(kwin_dbus_SRCS org.kde.KWin.Plugins.xml dbusinterface.h KWin::PluginManagerDBusInterface)
+qt_add_dbus_adaptor(kwin_dbus_SRCS org.kde.KWin.StereoDepth.xml dbusinterface.h KWin::StereoDepthDBusInterface)
 qt_add_dbus_interface(kwin_dbus_SRCS org.freedesktop.DBus.Properties.xml dbusproperties_interface)
 
 set_source_files_properties(net.hadess.SensorProxy.xml PROPERTIES
@@ -464,6 +478,7 @@ install(
         org.kde.kwin.Compositing.xml
         org.kde.kwin.Effects.xml
         org.kde.KWin.Plugins.xml
+        org.kde.KWin.StereoDepth.xml
         ${CMAKE_CURRENT_BINARY_DIR}/org.kde.kwin.VirtualKeyboard.xml
         ${CMAKE_CURRENT_BINARY_DIR}/org.kde.KWin.TabletModeManager.xml
     DESTINATION
@@ -556,6 +571,7 @@ install(FILES
     core/backendoutput.h
     core/colorlut3d.h
     core/colorpipeline.h
+    core/colorconversion.h
     core/colorpipelinestage.h
     core/colorspace.h
     core/colortransformation.h
@@ -588,6 +604,7 @@ install(FILES
     core/session_logind.h
     core/session_noop.h
     core/shmgraphicsbufferallocator.h
+    core/stereodepthcoding.h
     DESTINATION ${KDE_INSTALL_INCLUDEDIR}/kwin/core COMPONENT Devel)
 
 install(FILES

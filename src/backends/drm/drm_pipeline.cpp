@@ -271,12 +271,15 @@ DrmPipeline::Error DrmPipeline::prepareAtomicPlane(DrmAtomicCommit *commit, DrmP
     } else if (layer->type() == OutputLayerType::Primary && isFullFrameStereo(stereoLayout)) {
         const drmModeModeInfo &mode = *m_pending.mode->nativeMode();
         if (isFrameSequential(stereoLayout)) {
-            const StereoEye eye = m_frameSequentialScheduler.nextEye();
-            commit->setFrameSequentialEye(this, eye);
+            const auto target = frame ? std::optional(frame->targetPageflipTime()) : std::nullopt;
+            const StereoEye eye = frameSequentialEye(target);
+            const std::array<uint32_t, 2> sourceX{uint32_t(frameSequentialSourceRect(mode, StereoEye::Left).x()),
+                                                  uint32_t(frameSequentialSourceRect(mode, StereoEye::Right).x())};
+            commit->setFrameSequentialEye(this, eye, plane, sourceX, target);
             sourceRect = frameSequentialSourceRect(mode, eye);
             targetRect = Rect(QPoint(0, 0), m_pending.mode->size());
         } else {
-            sourceRect = targetRect = Rect(QPoint(0, 0), stereoFrameSize(mode, stereoLayout));
+            sourceRect = targetRect = Rect(QPoint(0, 0), stereoFrameSize(mode, stereoLayout, m_pending.mode->flags()));
         }
     }
     if (layer->type() == OutputLayerType::Primary && isSpatialStereo(stereoLayout)
@@ -436,6 +439,16 @@ bool DrmPipeline::prepareAtomicModeset(DrmAtomicCommit *commit)
             commit->addEnum(m_connector->abmLevel, drmValue);
         }
     }
+    if (m_connector->sideBySideFullTiming.isValid()) {
+        const auto timing = m_pending.sideBySideFullTiming == SideBySideFullTiming::BlankingKept ? DrmConnector::SideBySideFullTiming::BlankingKept : DrmConnector::SideBySideFullTiming::WholeLineDoubled;
+        if (m_connector->sideBySideFullTiming.hasEnum(timing)) {
+            commit->addEnum(m_connector->sideBySideFullTiming, timing);
+        }
+    }
+    if (m_connector->hdmi3dMetadata.isValid()) {
+        // the parallax information the depth of a picture and depth mode is coded with; none otherwise
+        commit->addBlob(m_connector->hdmi3dMetadata, createHdmi3dMetadata());
+    }
     if (m_pending.wcg) {
         if (!m_connector->colorspace.isValid() || !m_connector->colorspace.hasEnum(DrmConnector::Colorspace::BT2020_RGB)) {
             return false;
@@ -541,9 +554,13 @@ void DrmPipeline::applyPendingChanges()
         m_frameSequentialScheduler = FrameSequentialScheduler(newLayout);
     }
     m_next = m_pending;
-    m_commitThread->setModeInfo(m_pending.mode->refreshRate(), m_pending.mode->vblankTime());
+    // when the kernel alternates the eyes, a page flip lands only at the start of a left-eye frame and
+    // its event comes one or two refreshes after the commit, so pairs are committed at half the refresh
+    const uint32_t presentationRate = stereoPresentationRate(m_pending.mode->refreshRate(), newLayout);
+    m_commitThread->setModeInfo(presentationRate, m_pending.mode->vblankTime());
     m_output->renderLoop()->setPresentationSafetyMargin(m_commitThread->safetyMargin());
-    m_output->renderLoop()->setRefreshRate(m_pending.mode->refreshRate());
+    m_output->renderLoop()->setRefreshRate(presentationRate);
+    m_output->renderLoop()->setMaxPendingFrameCount(m_output->maxPendingFrames(newLayout));
 }
 
 DrmConnector *DrmPipeline::connector() const
@@ -556,11 +573,11 @@ DrmGpu *DrmPipeline::gpu() const
     return m_connector->gpu();
 }
 
-void DrmPipeline::pageFlipped(std::chrono::nanoseconds timestamp, std::optional<uint32_t> sequence, std::optional<StereoEye> submittedEye)
+void DrmPipeline::pageFlipped(std::chrono::nanoseconds timestamp, std::optional<uint32_t> sequence, std::optional<StereoEye> submittedEye, const DrmCommit *commit)
 {
     const StereoLayout stereoLayout = m_pending.mode ? stereoLayoutForMode(m_pending.mode->flags()) : StereoLayout::None;
     if (sequence && submittedEye && isFrameSequential(stereoLayout)) {
-        m_frameSequentialScheduler.noteCompletion(*sequence, *submittedEye);
+        m_frameSequentialScheduler.noteCompletion(*sequence, *submittedEye, timestamp);
         if (m_frameSequentialScheduler.wrongEyeSlots() > 0) {
             qCDebug(KWIN_DRM) << "Frame-sequential output" << m_connector->connectorName()
                               << "showed" << m_frameSequentialScheduler.wrongEyeSlots()
@@ -570,7 +587,7 @@ void DrmPipeline::pageFlipped(std::chrono::nanoseconds timestamp, std::optional<
     if (m_output) {
         RenderLoopPrivate::get(m_output->renderLoop())->notifyVblank(timestamp);
     }
-    m_commitThread->pageFlipped(timestamp);
+    m_commitThread->pageFlipped(timestamp, commit);
     // the commit thread adjusts the safety margin on every commit
     if (m_output) {
         m_output->renderLoop()->setPresentationSafetyMargin(m_commitThread->safetyMargin());
@@ -594,7 +611,20 @@ bool DrmPipeline::frameSequentialNeedsNewFrame() const
     if (!isFrameSequential(layout)) {
         return true;
     }
-    return m_frameSequentialScheduler.nextEye() == (layout == StereoLayout::SequentialRightFirst ? StereoEye::Right : StereoEye::Left);
+    // asked while a frame is prepared, which targets the render loop's next presentation
+    const auto target = m_output ? std::optional(std::chrono::steady_clock::time_point(m_output->renderLoop()->nextPresentationTimestamp())) : std::nullopt;
+    return frameSequentialEye(target) == m_frameSequentialScheduler.firstEye();
+}
+
+StereoEye DrmPipeline::frameSequentialEye(std::optional<std::chrono::steady_clock::time_point> target) const
+{
+    // the eye of the refresh the frame is for, not of the one after the last completed refresh:
+    // when a page-flip event is handled late, the frame targets a later refresh
+    if (!target || !m_pending.mode || m_pending.mode->refreshRate() == 0) {
+        return m_frameSequentialScheduler.nextEye();
+    }
+    const std::chrono::nanoseconds refreshDuration(1'000'000'000'000ull / m_pending.mode->refreshRate());
+    return m_frameSequentialScheduler.eyeForTarget(target->time_since_epoch(), refreshDuration);
 }
 
 void DrmPipeline::setOutput(DrmOutput *output)
@@ -702,6 +732,10 @@ void DrmPipeline::setMode(const std::shared_ptr<DrmConnectorMode> &mode)
     if (oldLayout != newLayout) {
         m_frameSequentialScheduler = FrameSequentialScheduler(newLayout);
     }
+    if (mode != m_pending.mode) {
+        // linear buffers were what the old mode needed; the new one is tested with the renderer's choice first
+        m_pending.linearScanout = false;
+    }
     m_pending.mode = mode;
 }
 
@@ -756,6 +790,26 @@ void DrmPipeline::setWideColorGamut(bool wcg)
 void DrmPipeline::setMaxBpc(uint32_t max)
 {
     m_pending.maxBpc = max;
+}
+
+void DrmPipeline::setSideBySideFullTiming(SideBySideFullTiming timing)
+{
+    m_pending.sideBySideFullTiming = timing;
+}
+
+void DrmPipeline::setStereoDepthCoding(const std::optional<StereoDepthCoding> &coding)
+{
+    m_pending.stereoDepthCoding = coding;
+}
+
+void DrmPipeline::setLinearScanout(bool linear)
+{
+    m_pending.linearScanout = linear;
+}
+
+bool DrmPipeline::linearScanout() const
+{
+    return m_pending.linearScanout;
 }
 
 void DrmPipeline::setContentType(DrmConnector::DrmContentType type)
@@ -813,6 +867,15 @@ std::shared_ptr<DrmBlob> DrmPipeline::createHdrMetadata(TransferFunction::Type t
             .max_fall = uint16_t(std::round(m_connector->edid()->desiredMaxFrameAverageLuminance().value_or(0))),
         },
     };
+    return DrmBlob::create(gpu(), &data, sizeof(data));
+}
+
+std::shared_ptr<DrmBlob> DrmPipeline::createHdmi3dMetadata() const
+{
+    if (!m_pending.mode || !isPictureAndDepth(stereoLayoutForMode(m_pending.mode->flags())) || !m_pending.stereoDepthCoding) {
+        return nullptr;
+    }
+    const DrmHdmi3dMetadata data = hdmi3dMetadata(*m_pending.stereoDepthCoding);
     return DrmBlob::create(gpu(), &data, sizeof(data));
 }
 

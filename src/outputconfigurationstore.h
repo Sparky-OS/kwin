@@ -62,6 +62,7 @@ private:
         QString mstPath;
         // actual state
         std::optional<OutputModeline> mode;
+        bool modeScanTypeKnown = true;
         std::optional<double> scaleSetting;
         std::optional<OutputTransform> transform;
         std::optional<OutputTransform> manualTransform;
@@ -91,6 +92,9 @@ private:
         std::optional<bool> stereoSwapEyes;
         std::optional<Ized3dMode> ized3dMode;
         std::optional<Ized3dTransfer> ized3dTransfer;
+        std::optional<SideBySideFullTiming> sideBySideFullTiming;
+        std::optional<StereoDepthSource> stereoDepthSource;
+        std::optional<uint32_t> stereoViewingDistance;
         std::optional<bool> detectedDdcCi;
         std::optional<bool> allowDdcCi;
         std::optional<uint32_t> maxBitsPerColor;
@@ -102,6 +106,7 @@ private:
         std::optional<uint32_t> abmLevel;
         std::optional<bool> anaglyph;
         std::optional<bool> otherStereoFormats;
+        std::optional<bool> stereoGlasses;
         std::optional<HeadsetView> headsetView;
     };
     struct SetupState

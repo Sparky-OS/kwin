@@ -43,6 +43,15 @@ static const bool bufferAgeEnabled = environmentVariableBoolValue("KWIN_USE_BUFF
 static const bool s_forceMGPUSync = environmentVariableBoolValue("KWIN_DRM_FORCE_GL_FINISH_MGPU_COPY").value_or(false);
 static const bool s_forcePresentSync = environmentVariableBoolValue("KWIN_DRM_FORCE_GL_FINISH_PRESENT").value_or(false);
 
+static bool allowsOnlyLinear(const FormatModifierMap &formats)
+{
+    return !formats.isEmpty() && std::ranges::all_of(formats, [](const ModifierList &modifiers) {
+        return std::ranges::all_of(modifiers, [](uint64_t modifier) {
+            return modifier == DRM_FORMAT_MOD_LINEAR;
+        });
+    });
+}
+
 static gbm_format_name_desc formatName(uint32_t format)
 {
     gbm_format_name_desc ret;
@@ -68,8 +77,27 @@ EglGbmLayerSurface::Surface::~Surface()
     }
 }
 
+void EglGbmLayerSurface::setShareEyes(bool share)
+{
+    m_shareEyes = share;
+    if (!share) {
+        m_composedEyes.reset();
+    }
+}
+
+std::shared_ptr<StereoEyePair> EglGbmLayerSurface::composedEyes() const
+{
+    return m_composedEyes;
+}
+
+bool EglGbmLayerSurface::isSameDevice(const void *owner) const
+{
+    return owner && m_eglBackend->openglContext() == owner;
+}
+
 void EglGbmLayerSurface::destroyResources()
 {
+    m_composedEyes.reset();
     m_surface = {};
     m_oldSurface = {};
 }
@@ -104,7 +132,8 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayerSurface::startRendering(cons
     m_surface->currentSlot = slot;
     m_surface->scale = scale;
 
-    if (m_surface->blendingColor != blendingColor
+    if (m_surface->needsShadowBuffer != useShadowBuffer
+        || m_surface->blendingColor != blendingColor
         || m_surface->layerBlendingColor != layerBlendingColor
         || m_surface->iccProfile != iccProfile
         || m_surface->wireColor != wireColor
@@ -170,6 +199,8 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayerSurface::startRendering(cons
         m_surface->currentShadowSlot.reset();
         m_surface->rightShadowSwapchain.reset();
         m_surface->currentRightShadowSlot.reset();
+        m_surface->planeSwapchains = {};
+        m_surface->currentPlaneSlots = {};
         return OutputLayerBeginFrameInfo{
             .renderTarget = RenderTarget(m_surface->currentSlot->framebuffer(), m_surface->blendingColor),
             .repaint = bufferAgeEnabled ? m_surface->damageJournal.accumulate(slot->age(), Region::infinite()) : Region::infinite(),
@@ -362,6 +393,93 @@ bool EglGbmLayerSurface::drawStereoPattern(const QSize &fboSize, const Region &r
     return true;
 }
 
+// HDMI 1.4a, Figure H-3: the eyes line by line, the left eye's first line first, each eye at full
+// height, so every line of an eye is sent once in a frame twice as tall
+bool EglGbmLayerSurface::drawLineAlternative(const QSize &fboSize, const Region &repaint)
+{
+    if (!m_surface->stereoPatternShader && !m_surface->stereoPatternShaderFailed) {
+        m_surface->stereoPatternShader = ShaderManager::instance()->generateShaderFromFile(ShaderTrait::MapTexture, QString(), QStringLiteral(":/opengl/stereopattern.frag"));
+        if (!m_surface->stereoPatternShader) {
+            m_surface->stereoPatternShaderFailed = true;
+            qCWarning(KWIN_DRM) << "Failed to load the stereo pattern shader, showing the desktop flat";
+        }
+    }
+    if (!m_surface->stereoPatternShader) {
+        return false;
+    }
+    ShaderBinder binder(m_surface->stereoPatternShader.get());
+    GLShader *shader = binder.shader();
+    shader->setColorspaceUniforms(m_surface->blendingColor, m_surface->layerBlendingColor, RenderingIntent::AbsoluteColorimetricNoAdaptation);
+    const std::shared_ptr<GLTexture> rightEye = m_surface->currentRightShadowSlot ? m_surface->currentRightShadowSlot->texture() : nullptr;
+    shader->setUniform("leftEye", m_stereoSwapEyes && rightEye ? 1 : 0);
+    shader->setUniform("rightEye", !m_stereoSwapEyes && rightEye ? 1 : 0);
+    shader->setUniform("pattern", 3);
+    shader->setUniform("rightFirst", 0);
+    shader->setUniform("eyeHeight", float(m_surface->currentShadowSlot->texture()->height()));
+    QMatrix4x4 mat;
+    mat.scale(1, -1);
+    mat.ortho(QRectF(QPointF(), fboSize));
+    shader->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, mat);
+    if (const auto vbo = uploadGeometry(repaint, m_surface->gbmSwapchain->size())) {
+        if (rightEye) {
+            glActiveTexture(GL_TEXTURE1);
+            rightEye->bind();
+            glActiveTexture(GL_TEXTURE0);
+        }
+        m_surface->currentShadowSlot->texture()->bind();
+        vbo->render(GL_TRIANGLES);
+        m_surface->currentShadowSlot->texture()->unbind();
+        if (rightEye) {
+            glActiveTexture(GL_TEXTURE1);
+            rightEye->unbind();
+            glActiveTexture(GL_TEXTURE0);
+        }
+    }
+    return true;
+}
+
+// HDMI 1.4a, Figures H-5 and H-6: the picture, its depth, and the graphics and their depth, one
+// vtotal apart, the vertical blanking between them sent black
+void EglGbmLayerSurface::drawPictureAndDepth(const QSize &fboSize, const OutputTransform &mapping, const QSize &rotatedSize)
+{
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const auto textureOf = [this](StereoPlane plane) -> std::shared_ptr<GLTexture> {
+        if (plane == StereoPlane::Picture) {
+            return m_surface->currentShadowSlot->texture();
+        }
+        const auto &slot = m_surface->currentPlaneSlots[size_t(plane) - 1];
+        return slot ? slot->texture() : nullptr;
+    };
+    const auto draw = [&](StereoPlane plane) {
+        const std::shared_ptr<GLTexture> texture = textureOf(plane);
+        if (!texture) {
+            return;
+        }
+        const RectF rect(mapping.map(Rect(int(plane) * m_rightEyeOffset, m_eyeSize), rotatedSize));
+        if (const auto vbo = uploadStereoGeometry(std::span(&rect, 1))) {
+            texture->bind();
+            vbo->render(GL_TRIANGLES);
+            texture->unbind();
+        }
+    };
+    // the pictures through the colour pipeline, as the eyes of the other layouts
+    draw(StereoPlane::Picture);
+    if (m_stereoLayout == StereoLayout::LDepthGraphics) {
+        draw(StereoPlane::Graphics);
+    }
+    // the depth pictures are samples, not colours: sent as they are
+    ShaderBinder samples(ShaderTrait::MapTexture);
+    QMatrix4x4 mat;
+    mat.scale(1, -1);
+    mat.ortho(QRectF(QPointF(), fboSize));
+    samples.shader()->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, mat);
+    draw(StereoPlane::Depth);
+    if (m_stereoLayout == StereoLayout::LDepthGraphics) {
+        draw(StereoPlane::GraphicsDepth);
+    }
+}
+
 bool EglGbmLayerSurface::drawIzed3d(const QSize &fboSize, const Region &repaint)
 {
     if (!m_surface->ized3dShader && !m_surface->ized3dShaderFailed) {
@@ -425,6 +543,35 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayerSurface::startRightEye()
     };
 }
 
+std::optional<OutputLayerBeginFrameInfo> EglGbmLayerSurface::startStereoPlane(StereoPlane plane)
+{
+    if (!m_surface || !m_surface->needsShadowBuffer || !m_surface->currentShadowSlot || plane == StereoPlane::Picture) {
+        return std::nullopt;
+    }
+    const size_t index = size_t(plane) - 1;
+    const QSize size = m_surface->shadowSwapchain->size();
+    const uint32_t format = m_surface->shadowSwapchain->format();
+    auto &swapchain = m_surface->planeSwapchains[index];
+    if (!swapchain || swapchain->size() != size || swapchain->format() != format) {
+        swapchain = EglSwapchain::create(m_eglBackend->drmDevice()->allocator(), m_eglBackend->openglContext(), size, format, {m_surface->shadowSwapchain->modifier()});
+        if (!swapchain) {
+            qCWarning(KWIN_DRM) << "Failed to create the swapchain of a picture and depth layout's picture" << int(plane);
+            return std::nullopt;
+        }
+    }
+    auto &slot = m_surface->currentPlaneSlots[index];
+    slot = swapchain->acquire();
+    if (!slot) {
+        return std::nullopt;
+    }
+    slot->texture()->setContentTransform(m_surface->currentShadowSlot->texture()->contentTransform());
+    // drawn whole every frame
+    return OutputLayerBeginFrameInfo{
+        .renderTarget = RenderTarget(slot->framebuffer(), m_surface->blendingColor),
+        .repaint = Region::infinite(),
+    };
+}
+
 void EglGbmLayerSurface::setStereoLayout(StereoLayout layout, const QSize &eyeSize, const QPoint &rightEyeOffset)
 {
     if ((layout != m_stereoLayout || eyeSize != m_eyeSize || rightEyeOffset != m_rightEyeOffset) && m_surface) {
@@ -472,7 +619,9 @@ bool EglGbmLayerSurface::endRendering(const Region &damagedDeviceRegion, OutputF
     const bool spatial = isSpatialStereo(m_stereoLayout) && m_surface->needsShadowBuffer;
     const bool anaglyph = isAnaglyph(m_stereoLayout) && m_surface->needsShadowBuffer;
     const bool stereo = m_stereoLayout != StereoLayout::None && m_surface->needsShadowBuffer;
-    const Region scanoutDamage = stereo ? Region(Rect(QPoint(), m_surface->gbmSwapchain->size())) : damagedDeviceRegion;
+    const bool lineAlternative = m_stereoLayout == StereoLayout::LineAlternative && m_surface->needsShadowBuffer;
+    const bool pictureAndDepth = isPictureAndDepth(m_stereoLayout) && m_surface->needsShadowBuffer;
+    const Region scanoutDamage = (stereo || m_shareEyes) ? Region(Rect(QPoint(), m_surface->gbmSwapchain->size())) : damagedDeviceRegion;
     if (m_surface->needsShadowBuffer) {
         const Region deviceRepaint = scanoutDamage | m_surface->damageJournal.accumulate(m_surface->currentSlot->age(), Region::infinite());
         m_surface->damageJournal.add(scanoutDamage);
@@ -509,6 +658,10 @@ bool EglGbmLayerSurface::endRendering(const Region &damagedDeviceRegion, OutputF
             // both eyes mixed; the repaint is the whole buffer in 3D
         } else if (spatial && drawStereoPattern(fbo->size(), repaint)) {
             // The pattern is anchored to scanout pixels.
+        } else if (lineAlternative && drawLineAlternative(fbo->size(), repaint)) {
+            // So are the lines of line alternative.
+        } else if (pictureAndDepth) {
+            drawPictureAndDepth(fbo->size(), mapping, rotatedSize);
         } else if (stereo && !anaglyph && !spatial) {
             // the desktop into both eyes, left eye first: left half and right half for
             // side by side, top half and bottom half for top and bottom, each eye in full
@@ -518,12 +671,14 @@ bool EglGbmLayerSurface::endRendering(const Region &damagedDeviceRegion, OutputF
             std::array<Rect, 2> deviceEyes;
             switch (m_stereoLayout) {
             case StereoLayout::SideBySideHalf:
+            case StereoLayout::SequentialDisplayPort:
             case StereoLayout::SequentialLeftFirst:
             case StereoLayout::SequentialRightFirst:
             case StereoLayout::SideBySideFull:
                 deviceEyes = {Rect(0, 0, w / 2, h), Rect(w / 2, 0, w - w / 2, h)};
                 break;
             case StereoLayout::FramePacking:
+            case StereoLayout::FieldAlternative:
                 glClearColor(0, 0, 0, 1);
                 glClear(GL_COLOR_BUFFER_BIT);
                 deviceEyes = {Rect(QPoint(0, 0), m_eyeSize), Rect(m_rightEyeOffset, m_eyeSize)};
@@ -547,14 +702,40 @@ bool EglGbmLayerSurface::endRendering(const Region &damagedDeviceRegion, OutputF
                 }
             }
         } else if (const auto vbo = uploadGeometry(repaint, m_surface->gbmSwapchain->size())) {
-            m_surface->currentShadowSlot->texture()->bind();
+            const auto &slot = m_stereoSwapEyes && m_surface->currentRightShadowSlot ? m_surface->currentRightShadowSlot : m_surface->currentShadowSlot;
+            slot->texture()->bind();
             vbo->render(GL_TRIANGLES);
-            m_surface->currentShadowSlot->texture()->unbind();
+            slot->texture()->unbind();
+        }
+        if (m_shareEyes && (stereo || m_surface->currentRightShadowSlot) && !pictureAndDepth && !m_surface->iccProfile) {
+            // the eyes stay as they are for outputs that replicate this one: holding the release
+            // points keeps the swapchains from reusing the buffers until the pair is let go
+            auto eyes = std::make_shared<StereoEyePair>();
+            eyes->left = m_surface->currentShadowSlot;
+            eyes->right = m_surface->currentRightShadowSlot;
+            eyes->size = m_surface->shadowSwapchain->size();
+            eyes->transform = m_surface->currentShadowSlot->texture()->contentTransform();
+            eyes->blendingColor = m_surface->blendingColor;
+            eyes->owner = m_surface->context.get();
+            eyes->generation = ++m_eyesGeneration;
+            eyes->leftHold = m_surface->currentShadowSlot->releasePoint();
+            if (m_surface->currentRightShadowSlot) {
+                eyes->rightHold = m_surface->currentRightShadowSlot->releasePoint();
+            }
+            m_composedEyes = std::move(eyes);
+        } else {
+            m_composedEyes.reset();
         }
         EGLNativeFence fence(m_surface->context->displayObject());
         if (m_surface->currentRightShadowSlot) {
             m_surface->rightShadowSwapchain->release(m_surface->currentRightShadowSlot, fence.fileDescriptor().duplicate());
             m_surface->currentRightShadowSlot.reset();
+        }
+        for (size_t i = 0; i < m_surface->currentPlaneSlots.size(); ++i) {
+            if (m_surface->currentPlaneSlots[i]) {
+                m_surface->planeSwapchains[i]->release(m_surface->currentPlaneSlots[i], fence.fileDescriptor().duplicate());
+                m_surface->currentPlaneSlots[i].reset();
+            }
         }
         m_surface->shadowSwapchain->release(m_surface->currentShadowSlot, fence.takeFileDescriptor());
         GLFramebuffer::popFramebuffer();
@@ -632,6 +813,7 @@ bool EglGbmLayerSurface::checkSurface(const QSize &size, const FormatModifierMap
     }
     if (doesSurfaceFit(m_oldSurface.get(), size, formats, tradeoff, requiredAlphaBits)) {
         m_surface = std::move(m_oldSurface);
+        m_composedEyes.reset();
         return true;
     }
     if (m_gpu != m_eglBackend->gpu() && m_gpu->renderDevice() && m_gpu->renderDevice()->isInReset()) {
@@ -653,6 +835,8 @@ bool EglGbmLayerSurface::checkSurface(const QSize &size, const FormatModifierMap
             }
         }
         m_surface = std::move(newSurface);
+        // the eyes held for replicas belong to the swapchains that were just replaced
+        m_composedEyes.reset();
         return true;
     }
     return false;
@@ -665,6 +849,11 @@ bool EglGbmLayerSurface::doesSurfaceFit(Surface *surface, const QSize &size, con
     }
     if (surface->tradeoff != tradeoff || surface->requiredAlphaBits != requiredAlphaBits) {
         // TODO requiredAlphaBits could be a bit more conservative with reallocations?
+        return false;
+    }
+    if (surface->linearOnly && !allowsOnlyLinear(formats)) {
+        // linear buffers were what a configuration needed; when other modifiers are allowed again,
+        // the renderer chooses again
         return false;
     }
     if (surface->bufferTarget == BufferTarget::Dumb) {
@@ -706,10 +895,12 @@ std::unique_ptr<EglGbmLayerSurface::Surface> EglGbmLayerSurface::createSurface(c
         }
     }
 
-    const auto doTestFormats = [this, &size, &formats, bufferTarget, tradeoff, requiredAlphaBits](const QList<FormatInfo> &gbmFormats, MultiGpuImportMode importMode) -> std::unique_ptr<Surface> {
+    const bool linearOnly = allowsOnlyLinear(formats);
+    const auto doTestFormats = [this, &size, &formats, bufferTarget, tradeoff, requiredAlphaBits, linearOnly](const QList<FormatInfo> &gbmFormats, MultiGpuImportMode importMode) -> std::unique_ptr<Surface> {
         for (const auto &format : gbmFormats) {
             auto surface = createSurface(size, format.drmFormat, formats[format.drmFormat], importMode, bufferTarget, tradeoff, requiredAlphaBits);
             if (surface) {
+                surface->linearOnly = linearOnly;
                 return surface;
             }
         }

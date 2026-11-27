@@ -7,9 +7,11 @@
 #pragma once
 
 #include "core/backendoutput.h"
+#include "core/colorconversion.h"
 #include "core/colorpipeline.h"
 #include "core/drm_formats.h"
 #include "core/rendertarget.h"
+#include "core/stereoeyepair.h"
 #include "kwin_export.h"
 
 #include <QObject>
@@ -108,6 +110,39 @@ public:
     virtual std::optional<OutputLayerBeginFrameInfo> beginRightEyeFrame();
 
     /**
+     * The pictures a picture and depth 3D mode sends besides the one beginFrame() gives: the
+     * depth, and for L + depth + graphics + graphics-depth the graphics and their depth.
+     * Empty for other layers. beginStereoPlaneFrame(), called before endFrame(), gives the
+     * render target of each, one eye in size like beginFrame()'s.
+     */
+    virtual QList<StereoPlane> stereoPlanes() const;
+    virtual std::optional<OutputLayerBeginFrameInfo> beginStereoPlaneFrame(StereoPlane plane);
+
+    /**
+     * Outputs that replicate this one copy its eyes instead of painting the scene again. A layer
+     * with stereo eyes, asked with setEyesWanted(true), keeps the two eyes of each frame it
+     * composes, and composedEyes() gives the latest pair (null before the first frame, and for a
+     * layer that composes no eye buffers of its own).
+     */
+    virtual void setEyesWanted(bool wanted);
+    /** Some window in the view has HDR content: a copy of the eyes must then give HDR content what painting again gives. */
+    void setEyesHdrContent(bool hdrContent);
+    bool eyesHdrContent() const;
+    bool eyesWanted() const;
+    virtual std::shared_ptr<StereoEyePair> composedEyes() const;
+    /**
+     * Whether this layer can take the eyes of another layer as the scene for its next frame:
+     * the copy lands in the eye buffers beginFrame() and beginRightEyeFrame() give, so the
+     * buffers must be compatible (same device, orientation and colour space).
+     */
+    virtual bool canCopyEyes(const StereoEyePair &eyes) const;
+    /**
+     * The table that converts the eyes into this layer's colour space on the copy, null when they
+     * already are in it (the copy is a blit). Meaningful when canCopyEyes() is true.
+     */
+    virtual std::shared_ptr<const ColorConversionTable> eyesConversion(const StereoEyePair &eyes) const;
+
+    /**
      * Do checks if the current configuration of the layer could possibly work.
      * This can include checking things like color operations or offload transforms
      */
@@ -186,6 +221,8 @@ protected:
     QPointer<BackendOutput> m_output;
     uint32_t m_requiredAlphaBits = 0;
     bool m_repaintScheduled = false;
+    bool m_eyesWanted = false;
+    bool m_eyesHdrContent = false;
     RenderLoop *m_renderLoop = nullptr;
     int m_zpos = 0;
     int m_minZpos = 0;

@@ -8,6 +8,7 @@
 */
 #include "drm_egl_layer.h"
 #include "drm_stereo.h"
+#include "core/colorconversion.h"
 #include "core/colorpipeline.h"
 #include "core/iccprofile.h"
 #include "core/renderdevice.h"
@@ -16,6 +17,7 @@
 #include "drm_crtc.h"
 #include "drm_egl_backend.h"
 #include "drm_gpu.h"
+#include "drm_logging.h"
 #include "drm_output.h"
 #include "drm_pipeline.h"
 #include "scene/surfaceitem_wayland.h"
@@ -60,7 +62,7 @@ QSize EglGbmLayer::scanoutSize() const
         return pipeline()->mode()->size();
     }
     if (m_type == OutputLayerType::Primary && isFullFrameStereo(layout)) {
-        return stereoFrameSize(*pipeline()->mode()->nativeMode(), layout);
+        return stereoFrameSize(*pipeline()->mode()->nativeMode(), layout, pipeline()->mode()->flags());
     }
     return targetRect().size();
 }
@@ -71,7 +73,8 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayer::doBeginFrame()
     const StereoLayout stereoLayout = drmOutput()->activeStereoLayout();
     if (m_type == OutputLayerType::Primary && isFullFrameStereo(stereoLayout)) {
         const drmModeModeInfo *mode = pipeline()->mode()->nativeMode();
-        m_surface.setStereoLayout(stereoLayout, QSize(mode->hdisplay, mode->vdisplay), stereoRightEyeOffset(*mode, stereoLayout));
+        const OutputModeline::Flags flags = pipeline()->mode()->flags();
+        m_surface.setStereoLayout(stereoLayout, stereoEyeSize(*mode, flags), stereoRightEyeOffset(*mode, stereoLayout, flags));
     } else {
         m_surface.setStereoLayout(stereoLayout);
     }
@@ -91,7 +94,7 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayer::doBeginFrame()
                                     drmOutput()->wireTransfer(drmOutput()->nextState()),
                                     drmOutput()->scale(),
                                     drmOutput()->colorPowerTradeoff(),
-                                    drmOutput()->needsShadowBuffer(),
+                                    drmOutput()->needsShadowBuffer() || eyesWanted(),
                                     m_requiredAlphaBits);
 }
 
@@ -102,12 +105,94 @@ bool EglGbmLayer::doEndFrame(const Region &renderedDeviceRegion, const Region &d
 
 bool EglGbmLayer::hasStereoEyes() const
 {
-    return m_type == OutputLayerType::Primary && drmOutput()->activeStereoLayout() != StereoLayout::None;
+    return m_type == OutputLayerType::Primary && (drmOutput()->activeStereoLayout() != StereoLayout::None || eyesWanted());
+}
+
+void EglGbmLayer::setEyesWanted(bool wanted)
+{
+    DrmPipelineLayer::setEyesWanted(wanted);
+    m_surface.setShareEyes(wanted && m_type == OutputLayerType::Primary);
+}
+
+std::shared_ptr<StereoEyePair> EglGbmLayer::composedEyes() const
+{
+    return m_surface.composedEyes();
+}
+
+// The copy lands in the shadow buffers this layer would have painted the scene into, and
+// everything after them (the layout, the eye swap, the colour wire) stays this layer's own, so
+// the eyes only have to be in the orientation and colour space of this layer's own scene.
+bool EglGbmLayer::canCopyEyes(const StereoEyePair &eyes) const
+{
+    const auto no = [this](const char *why) {
+        qCDebug(KWIN_DRM, "stereo-replica: %s cannot copy the eyes: %s", qPrintable(drmOutput()->name()), why);
+        return false;
+    };
+    if (m_type != OutputLayerType::Primary) {
+        return no("not the primary layer");
+    }
+    if (!m_surface.isSameDevice(eyes.owner)) {
+        return no("another device");
+    }
+    if (drmOutput()->isStereoPair() || !stereoPlanes().isEmpty()) {
+        return no("stereo pair or picture and depth layout");
+    }
+    if (isFrameSequential(drmOutput()->activeStereoLayout())) {
+        return no("frame sequential layout");
+    }
+    if (drmOutput()->transform() != OutputTransform::Kind::Normal || eyes.transform != OutputTransform(OutputTransform::Kind::Normal).combine(OutputTransform::FlipY)) {
+        return no("transformed output");
+    }
+    if (pipeline()->iccProfile()) {
+        return no("ICC profile");
+    }
+    // the eyes are in the colour space the composing layer blends in; this layer's wire stage
+    // reads its own shadow buffers as blendingColor. Another colour space (brightness, dimming,
+    // HDR, a different colour resolution) is converted once on the copy, with the table of the
+    // pair, when that gives what painting the scene again would give.
+    if (!eyes.blendingColor || !drmOutput()->blendingColor()) {
+        return no("no colour space");
+    }
+    if (!(*eyes.blendingColor == *drmOutput()->blendingColor())) {
+        QString reason;
+        if (!ColorConversionTable::forCopy(eyes.blendingColor, drmOutput()->blendingColor(), eyesHdrContent(), &reason)) {
+            return no(qPrintable(QStringLiteral("another colour space: ") + reason));
+        }
+    }
+    return true;
+}
+
+std::shared_ptr<const ColorConversionTable> EglGbmLayer::eyesConversion(const StereoEyePair &eyes) const
+{
+    if (!eyes.blendingColor || !drmOutput()->blendingColor() || *eyes.blendingColor == *drmOutput()->blendingColor()) {
+        return nullptr;
+    }
+    return ColorConversionTable::forCopy(eyes.blendingColor, drmOutput()->blendingColor(), eyesHdrContent(), nullptr);
 }
 
 std::optional<OutputLayerBeginFrameInfo> EglGbmLayer::beginRightEyeFrame()
 {
     return m_surface.startRightEye();
+}
+
+QList<StereoPlane> EglGbmLayer::stereoPlanes() const
+{
+    if (m_type != OutputLayerType::Primary) {
+        return {};
+    }
+    switch (drmOutput()->activeStereoLayout()) {
+    case StereoLayout::LDepth:
+        return {StereoPlane::Depth};
+    case StereoLayout::LDepthGraphics:
+        return {StereoPlane::Depth, StereoPlane::Graphics, StereoPlane::GraphicsDepth};
+    default:
+        return {};
+    }
+}
+
+std::optional<OutputLayerBeginFrameInfo> EglGbmLayer::beginStereoPlaneFrame(StereoPlane plane)
+{
+    return m_surface.startStereoPlane(plane);
 }
 
 bool EglGbmLayer::preparePresentationTest()
@@ -124,7 +209,7 @@ static const bool s_directScanoutDisabled = environmentVariableBoolValue("KWIN_D
 
 bool EglGbmLayer::earlyScanoutChecks()
 {
-    if (s_directScanoutDisabled) {
+    if (s_directScanoutDisabled || eyesWanted()) {
         return false;
     }
     if (m_type != OutputLayerType::Primary && drmOutput()->shouldDisableNonPrimaryPlanes()) {
@@ -138,6 +223,10 @@ bool EglGbmLayer::earlyScanoutChecks()
     if (gpu()->needsModeset()) {
         // don't do direct scanout with modeset, it might lead to locking
         // the hardware to some buffer format we can't switch away from
+        return false;
+    }
+    if (drmOutput()->replicatesEyes()) {
+        // the scene comes from another output's eyes, not from a client's buffer
         return false;
     }
     if (drmOutput()->needsShadowBuffer()) {

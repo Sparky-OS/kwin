@@ -130,6 +130,7 @@ public:
     void addDefunctCommit(std::unique_ptr<DrmCommit> &&commit);
 
     DrmPipeline::Error presentStereoPair(DrmOutput *output, const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame);
+    void releaseStereoPair(DrmOutput *output);
 
 Q_SIGNALS:
     void activeChanged(bool active);
@@ -146,8 +147,10 @@ private:
     void setRenderDevice(RenderDevice *device);
     void updateRenderDevice();
 
+    void probeFrameSequential(DrmConnector *connector);
     DrmPipeline::Error checkCrtcAssignment(QList<DrmConnector *> connectors, const QList<DrmCrtc *> &crtcs, std::chrono::steady_clock::time_point deadline);
     DrmPipeline::Error testPipelines();
+    DrmPipeline::Error testLinearScanout(const QList<DrmConnector *> &connectors, const QList<DrmCrtc *> &crtcs);
     QList<DrmObject *> unusedModesetObjects() const;
     void assignOutputLayers();
 

@@ -23,6 +23,7 @@
 #include "region_p.h"
 #include "shadow.h"
 #include "slide.h"
+#include "stereocontent_v1.h"
 #include "subcompositor.h"
 #include "surface_p.h"
 #include "transaction.h"
@@ -500,6 +501,7 @@ RawSurfaceAttachedState *SurfaceInterface::addExtension(RawSurfaceExtension *ext
 
 void SurfaceInterface::removeExtension(RawSurfaceExtension *extension)
 {
+    d->current->extensions.erase(extension);
     d->pending->extensions.erase(extension);
 
     if (d->subsurface.transaction) {
@@ -642,6 +644,10 @@ void SurfaceState::mergeInto(SurfaceState *target)
     target->renderingIntent = renderingIntent;
     target->alphaMultiplier = alphaMultiplier;
     target->stereoContent = stereoContent;
+    target->stereoContentOneViewWide = stereoContentOneViewWide;
+    target->stereoViewSource = stereoViewSource;
+    target->stereoDesktopDepth = stereoDesktopDepth;
+    target->stereoPlace = stereoPlace;
     target->yuvCoefficients = yuvCoefficients;
     target->fifoBarrier |= std::exchange(fifoBarrier, false);
     target->hasFifoWaitCondition = std::exchange(hasFifoWaitCondition, false);
@@ -683,6 +689,8 @@ void SurfaceInterfacePrivate::applyState(SurfaceState *next)
     const bool bufferReleasePointChanged = (next->committed & SurfaceState::Field::Buffer) && current->releasePoint != next->releasePoint;
     const bool alphaMultiplierChanged = (next->committed & SurfaceState::Field::AlphaMultiplier);
     const bool stereoContentChanged = (next->committed & SurfaceState::Field::StereoContent);
+    const bool stereoDepthChanged = (next->committed & SurfaceState::Field::StereoDepth)
+        && (current->stereoDesktopDepth != next->stereoDesktopDepth || current->stereoPlace != next->stereoPlace);
     const bool yuvCoefficientsChanged = (next->committed & SurfaceState::Field::YuvCoefficients) && (current->yuvCoefficients != next->yuvCoefficients);
 
     const QSizeF oldSurfaceSize = surfaceSize;
@@ -697,6 +705,16 @@ void SurfaceInterfacePrivate::applyState(SurfaceState *next)
 
     if (current->buffer) {
         bufferSourceBox = computeBufferSourceBox();
+        if (current->stereoContent == StereoContentSideBySideFull && current->stereoViewSource) {
+            const RectF source = current->bufferTransform.inverted().map(bufferSourceBox, current->buffer->size());
+            const RectF crop = *current->stereoViewSource;
+            if (crop.right() > source.width() / 2 || crop.bottom() > source.height()) {
+                if (stereoContent) {
+                    stereoContent->postBadSource();
+                }
+                return;
+            }
+        }
 
         if (current->viewport.destinationSize.isValid()) {
             surfaceSize = current->viewport.destinationSize;
@@ -704,6 +722,15 @@ void SurfaceInterfacePrivate::applyState(SurfaceState *next)
             surfaceSize = current->viewport.sourceGeometry.size();
         } else {
             surfaceSize = current->bufferTransform.map(current->buffer->size() / current->bufferScale);
+        }
+        // the surface is one view wide, its buffer holds both views side by side
+        if (!current->viewport.destinationSize.isValid() && current->stereoContentOneViewWide
+            && current->stereoContent == StereoContentSideBySideFull) {
+            if (current->stereoViewSource) {
+                surfaceSize = current->stereoViewSource->size() / current->bufferScale;
+            } else {
+                surfaceSize.setWidth(surfaceSize.width() / 2);
+            }
         }
         surfaceSize /= serverScale;
 
@@ -786,6 +813,9 @@ void SurfaceInterfacePrivate::applyState(SurfaceState *next)
     }
     if (stereoContentChanged) {
         Q_EMIT q->stereoContentChanged();
+    }
+    if (stereoDepthChanged) {
+        Q_EMIT q->stereoDepthChanged();
     }
     if (!bufferDamage.isEmpty()) {
         Q_EMIT q->damaged(bufferDamage);
@@ -1319,9 +1349,53 @@ double SurfaceInterface::alphaMultiplier() const
     return d->current->alphaMultiplier;
 }
 
+std::optional<RectF> SurfaceInterface::stereoViewSource() const
+{
+    return d->current->stereoViewSource;
+}
+
 StereoContent SurfaceInterface::stereoContent() const
 {
     return d->current->stereoContent;
+}
+
+bool SurfaceInterface::isStereoDesktopDepth() const
+{
+    return d->current->stereoDesktopDepth;
+}
+
+std::optional<qreal> SurfaceInterface::stereoPlace() const
+{
+    return d->current->stereoPlace;
+}
+
+bool SurfaceInterface::followsStereoDepth() const
+{
+    return !d->stereoDepths.isEmpty();
+}
+
+void SurfaceInterface::setStereoDepthState(bool awake, Qt::Edges outputEdges, qreal sunk, qreal popped, uint32_t outputWidth, const QUuid &outputId)
+{
+    const SurfaceInterfacePrivate::StereoDepthState state{awake, uint32_t(outputEdges.toInt()), sunk, popped, outputWidth, outputId};
+    d->stereoDepthState = state;
+    for (StereoDepthSurfaceV1 *depth : std::as_const(d->stereoDepths)) {
+        depth->sendState(state.awake, state.outputEdges, state.sunk, state.popped, state.outputWidth, state.outputId);
+    }
+}
+
+void SurfaceInterfacePrivate::updatePendingStereoDepth()
+{
+    bool desktopDepth = false;
+    const StereoDepthSurfaceV1 *placed = nullptr;
+    for (const StereoDepthSurfaceV1 *depth : std::as_const(stereoDepths)) {
+        desktopDepth = desktopDepth || depth->desktopDepth();
+        if (depth->place() && (!placed || depth->placeSerial() > placed->placeSerial())) {
+            placed = depth;
+        }
+    }
+    pending->stereoDesktopDepth = desktopDepth;
+    pending->stereoPlace = placed ? placed->place() : std::nullopt;
+    pending->committed |= SurfaceState::Field::StereoDepth;
 }
 
 void SurfaceInterface::clearFifoBarrier(std::optional<std::chrono::nanoseconds> refreshDuration)

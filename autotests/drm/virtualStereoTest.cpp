@@ -24,6 +24,43 @@ class VirtualStereoTest : public QObject
 {
     Q_OBJECT
 private Q_SLOTS:
+    void interlacedModes_data()
+    {
+        QTest::addColumn<uint32_t>("clock");
+        QTest::addColumn<uint16_t>("htotal");
+        QTest::addColumn<uint32_t>("nativeFlags");
+        QTest::addColumn<uint32_t>("rate");
+        // CTA VICs 5 and 20, also declared with frame packing by the fixture EDID.
+        for (const auto stereo : {0U, uint32_t(DRM_MODE_FLAG_3D_FRAME_PACKING)}) {
+            const QByteArray suffix = stereo ? "-fp" : "-2d";
+            QTest::newRow(("1080i60" + suffix).constData()) << 74250U << uint16_t(2200) << (uint32_t(DRM_MODE_FLAG_INTERLACE) | stereo) << 60000U;
+            QTest::newRow(("1080i50" + suffix).constData()) << 74250U << uint16_t(2640) << (uint32_t(DRM_MODE_FLAG_INTERLACE) | stereo) << 50000U;
+            QTest::newRow(("1080p60" + suffix).constData()) << 148500U << uint16_t(2200) << stereo << 60000U;
+        }
+    }
+
+    void interlacedModes()
+    {
+        QFETCH(uint32_t, clock);
+        QFETCH(uint16_t, htotal);
+        QFETCH(uint32_t, nativeFlags);
+        QFETCH(uint32_t, rate);
+        drmModeModeInfo timing{};
+        timing.clock = clock;
+        timing.hdisplay = 1920;
+        timing.htotal = htotal;
+        timing.vdisplay = 1080;
+        timing.vtotal = 1125;
+        timing.flags = nativeFlags;
+        DrmConnectorMode mode(nullptr, timing, {});
+        QCOMPARE(mode.size(), QSize(1920, 1080));
+        QCOMPARE(mode.refreshRate(), rate);
+        QCOMPARE(mode.name(), QStringLiteral("1920x1080%1@%2.00").arg(nativeFlags & DRM_MODE_FLAG_INTERLACE ? QStringLiteral("i") : QString()).arg(rate / 1000));
+        QCOMPARE(mode.nativeMode()->flags, nativeFlags);
+        QCOMPARE(bool(mode.flags() & OutputModeline::Flag::Interlaced), bool(nativeFlags & DRM_MODE_FLAG_INTERLACE));
+        QCOMPARE(bool(mode.flags() & OutputModeline::Flag::Stereo3DFramePacking), bool(nativeFlags & DRM_MODE_FLAG_3D_FRAME_PACKING));
+    }
+
     void modes_data()
     {
         QTest::addColumn<bool>("anaglyph");
@@ -31,8 +68,8 @@ private Q_SLOTS:
         QTest::addColumn<int>("count");
         QTest::newRow("off") << false << false << 4;
         QTest::newRow("anaglyph") << true << false << 10;
-        QTest::newRow("other") << false << true << 22;
-        QTest::newRow("both") << true << true << 28;
+        QTest::newRow("other") << false << true << 16;
+        QTest::newRow("both") << true << true << 22;
     }
 
     void modes()
@@ -76,6 +113,9 @@ private Q_SLOTS:
                 QCOMPARE(mode->size(), QSize(1920, 1080));
             }
             QVERIFY(isAnaglyph(layout) ? anaglyph : other);
+            // one eye order: the output's swap eyes setting turns a left eye first mode right eye first
+            QVERIFY(!(mode->flags() & (OutputModeline::Flag::Stereo3DRowsRightFirst | OutputModeline::Flag::Stereo3DColumnsRightFirst
+                                       | OutputModeline::Flag::Stereo3DCheckerboardRightFirst | OutputModeline::Flag::Stereo3DSequentialRightFirst)));
         }
         // Rebuilding an unchanged list must preserve mode objects and their protocol lifetime.
         QCOMPARE(DrmConnector::withVirtualStereoModes(bases, modes, anaglyph, other), modes);
@@ -189,15 +229,14 @@ private Q_SLOTS:
                 sequential.append(std::static_pointer_cast<DrmConnectorMode>(mode));
             }
         }
-        QCOMPARE(sequential.size(), 4);
-        QCOMPARE(sequential[0]->flags() & (OutputModeline::Flag::Stereo3DSequentialLeftFirst | OutputModeline::Flag::Stereo3DSequentialRightFirst),
-                 OutputModeline::Flags(OutputModeline::Flag::Stereo3DSequentialLeftFirst));
-        QCOMPARE(sequential[1]->flags() & (OutputModeline::Flag::Stereo3DSequentialLeftFirst | OutputModeline::Flag::Stereo3DSequentialRightFirst),
-                 OutputModeline::Flags(OutputModeline::Flag::Stereo3DSequentialRightFirst));
+        // one twin per base mode, left eye first: the output's swap eyes setting turns it right eye first
+        QCOMPARE(sequential.size(), 2);
+        for (const auto &twin : sequential) {
+            QCOMPARE(twin->flags() & (OutputModeline::Flag::Stereo3DSequentialLeftFirst | OutputModeline::Flag::Stereo3DSequentialRightFirst),
+                     OutputModeline::Flags(OutputModeline::Flag::Stereo3DSequentialLeftFirst));
+        }
         QCOMPARE(sequential[0]->virtualBase(), base120);
-        QCOMPARE(sequential[1]->virtualBase(), base120);
-        QCOMPARE(sequential[2]->virtualBase(), base100);
-        QCOMPARE(sequential[3]->virtualBase(), base100);
+        QCOMPARE(sequential[1]->virtualBase(), base100);
         // sequential twins share the base mode blob: the timing is sent unchanged
         QCOMPARE(sequential[0]->nativeMode()->flags, base120->nativeMode()->flags);
         QCOMPARE(sequential[0]->nativeMode()->clock, base120->nativeMode()->clock);
@@ -230,15 +269,72 @@ private Q_SLOTS:
         auto base = std::make_shared<DrmConnectorMode>(nullptr, timing, OutputModeline::Flags{}, true);
         QCOMPARE(base->refreshRate(), 120000u);
         const auto modes = DrmConnector::withVirtualStereoModes({base}, {}, false, true);
-        QCOMPARE(modes.size(), 5);
+        QCOMPARE(modes.size(), 4);
         QCOMPARE(stereoLayoutForMode(modes[1]->flags()), StereoLayout::SideBySideHalf);
         QCOMPARE(stereoLayoutForMode(modes[2]->flags()), StereoLayout::TopAndBottom);
         QCOMPARE(stereoLayoutForMode(modes[3]->flags()), StereoLayout::SequentialLeftFirst);
-        QCOMPARE(stereoLayoutForMode(modes[4]->flags()), StereoLayout::SequentialRightFirst);
         for (int i = 0; i < modes.size(); ++i) {
             const auto mode = std::static_pointer_cast<DrmConnectorMode>(modes[i]);
             QCOMPARE(mode->nativeMode()->clock, timing.clock);
         }
+    }
+
+    void sideBySideFullTwin()
+    {
+        // a plain 2D mode two eyes wide (the 3840x1080 of USB-C 3D glasses in their side by side mode)
+        // gets a side by side (full) twin, each eye one half of the frame; an ordinary mode gets none
+        drmModeModeInfo timing{};
+        timing.clock = 266500;
+        timing.hdisplay = 3840;
+        timing.htotal = 4000;
+        timing.vdisplay = 1080;
+        timing.vtotal = 1111;
+        timing.type = DRM_MODE_TYPE_PREFERRED;
+        auto wide = std::make_shared<DrmConnectorMode>(nullptr, timing, OutputModeline::Flags{});
+        timing.clock = 148500;
+        timing.hdisplay = 1920;
+        timing.htotal = 2200;
+        timing.vtotal = 1125;
+        timing.type = 0;
+        auto plain = std::make_shared<DrmConnectorMode>(nullptr, timing, OutputModeline::Flags{});
+        const QList<std::shared_ptr<OutputMode>> bases{wide, plain};
+        const auto modes = DrmConnector::withVirtualStereoModes(bases, {}, false, true);
+        QList<std::shared_ptr<DrmConnectorMode>> full;
+        for (const auto &mode : modes) {
+            if (stereoLayoutForMode(mode->flags()) == StereoLayout::SideBySideFull) {
+                full.append(std::static_pointer_cast<DrmConnectorMode>(mode));
+            }
+        }
+        QCOMPARE(full.size(), 1);
+        QCOMPARE(full[0]->virtualBase(), wide);
+        QVERIFY(full[0]->flags() & OutputModeline::Flag::VirtualStereo);
+        QVERIFY(!(full[0]->flags() & OutputModeline::Flag::Preferred));
+        QCOMPARE(full[0]->flags() & OutputModeline::AllStereo3D, OutputModeline::Flags(OutputModeline::Flag::Stereo3DSideBySideFull));
+        // the twin keeps the base's timing: the frame is the mode, the glasses split it
+        QCOMPARE(full[0]->size(), QSize(3840, 1080));
+        QCOMPARE(std::memcmp(full[0]->nativeMode(), wide->nativeMode(), sizeof(drmModeModeInfo)), 0);
+        QVERIFY(isVirtualSideBySideFull(full[0]->flags()));
+        QCOMPARE(stereoFrameSize(*full[0]->nativeMode(), StereoLayout::SideBySideFull, full[0]->flags()), QSize(3840, 1080));
+        QCOMPARE(stereoEyeSize(*full[0]->nativeMode(), full[0]->flags()), QSize(1920, 1080));
+        QCOMPARE(stereoRightEyeOffset(*full[0]->nativeMode(), StereoLayout::SideBySideFull, full[0]->flags()), QPoint(1920, 0));
+        // the HDMI structure is unchanged: the mode per eye, the frame twice as wide (Figure H-4)
+        QCOMPARE(stereoFrameSize(*plain->nativeMode(), StereoLayout::SideBySideFull), QSize(3840, 1080));
+        QCOMPARE(stereoEyeSize(*plain->nativeMode(), OutputModeline::Flags()), QSize(1920, 1080));
+        QCOMPARE(stereoRightEyeOffset(*plain->nativeMode(), StereoLayout::SideBySideFull), QPoint(1920, 0));
+        QVERIFY(!isTwoEyesWide(QSize(1920, 1080)));
+        QVERIFY(!isTwoEyesWide(QSize(2560, 1080)));
+        QVERIFY(!isTwoEyesWide(QSize(3440, 1440)));
+        QVERIFY(isTwoEyesWide(QSize(3840, 1080)));
+        QVERIFY(isTwoEyesWide(QSize(2560, 720)));
+        QVERIFY(isTwoEyesWide(QSize(7680, 2160)));
+        // the hand-switched twins of both modes are still there
+        QCOMPARE(std::ranges::count_if(modes, [](const auto &mode) {
+                     return stereoLayoutForMode(mode->flags()) == StereoLayout::SideBySideHalf;
+                 }),
+                 2);
+        // the twin stays the same object across an unchanged rebuild, and goes with the toggle
+        QCOMPARE(DrmConnector::withVirtualStereoModes(bases, modes, false, true), modes);
+        QCOMPARE(DrmConnector::withVirtualStereoModes(bases, {}, false, false), bases);
     }
 
     void noPreferredSize()

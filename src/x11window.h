@@ -38,6 +38,7 @@ namespace KWin
 {
 
 class KillPrompt;
+class X11StereoChildren;
 class XwaylandSurfaceV1Interface;
 
 class KWIN_EXPORT X11Window : public Window
@@ -100,7 +101,18 @@ public:
      * full-resolution stereo content, else (1, 1).
      */
     QSizeF stereoClientScale() const;
+    QSizeF stereoWindowScale() const;
     QSizeF programSizeScale() const;
+    /**
+     * Writes the depth limits of the output the window mainly sits on to its
+     * _KDE_NET_WM_STEREO_DEPTH_LIMITS while it declares stereo content, and removes the
+     * property when it stops declaring. Called by StereoDepthStates on every change.
+     */
+    void updateStereoDepthLimits(qreal sunk, qreal popped);
+    /**
+     * The child windows that hold stereo content (_KDE_NET_WM_STEREO_CONTENT_CHILDREN).
+     */
+    X11StereoChildren *stereoChildren() const;
     QSizeF minSize() const override;
     QSizeF maxSize() const override;
 
@@ -282,6 +294,7 @@ protected:
 
 Q_SIGNALS:
     void shapeChanged();
+    void stereoChildrenChanged();
 
 private:
     void exportMappingState(int s); // ICCCM 4.1.3.1, 4.1.4, NETWM 2.5.1
@@ -313,6 +326,19 @@ private:
     Xcb::Property fetchStereoContentClass() const;
     void readStereoContentClass(Xcb::Property &property);
     void getStereoContentClass();
+    Xcb::Property fetchStereoContentVersion() const;
+    void readStereoContentVersion(Xcb::Property &property);
+    void getStereoContentVersion();
+    Xcb::Property fetchStereoContentOneViewSize() const;
+    void readStereoContentOneViewSize(Xcb::Property &property);
+    void getStereoContentOneViewSize();
+    bool hasStereoOneViewSize() const;
+    void requestStereoOneViewPlace(const RectF &frame);
+    void commitStereoOneViewPlace(uint32_t serial);
+    void cancelStereoOneViewPlace();
+    void applyStereoOneViewPlace();
+    QSizeF stereoViewScale() const;
+    void setupStereoChildren();
 
     void configureRequest(int value_mask, qreal rx, qreal ry, qreal rw, qreal rh, int gravity, bool from_tool);
     void getSyncCounter();
@@ -360,6 +386,20 @@ private:
     qreal m_bufferScale = 1;
     // how much larger the X11 window is than its place on screen (full-resolution stereo)
     QSizeF m_stereoClientScale = QSizeF(1, 1);
+    QSizeF m_stereoWindowScale = QSizeF(1, 1);
+    uint32_t m_stereoContentVersion = 0;
+    // the values last written to _KDE_NET_WM_STEREO_DEPTH_LIMITS: sunk and popped as 24.8 fixed point
+    bool m_stereoDepthLimitsWritten = false;
+    uint32_t m_stereoDepthLimits[2] = {0, 0};
+    // the size one view is shown at, as the program declares it
+    QSizeF m_stereoOneViewSize;
+    uint32_t m_stereoPlaceSerial = 0;
+    bool m_stereoPlacePending = false;
+    bool m_stereoPlaceAcked = false;
+    bool m_applyingStereoPlace = false;
+    RectF m_stereoPlaceFrame;
+    QSizeF m_stereoPlaceAnswer;
+    std::unique_ptr<X11StereoChildren> m_stereoChildren;
     // how much larger the program's own sizes are than its place on screen
     QSizeF m_programSizeScale = QSizeF(1, 1);
     // the program's own window size, as mapped or last asked for: a fullscreen
@@ -394,6 +434,7 @@ private:
     NETWinInfo *info = nullptr;
     xcb_window_t m_transientForId;
     xcb_window_t m_originalTransientForId;
+    QMetaObject::Connection m_unmanagedTransientClosed;
     Xcb::MotifHints m_motif;
     DecorationPolicy m_decorationPolicy = DecorationPolicy::PreferredByClient;
     bool m_wantsNoDecoration = false;

@@ -44,6 +44,15 @@ QDebug operator<<(QDebug debug, const LogicalOutput *output)
     return debug;
 }
 
+bool isTwoEyesWide(const QSize &size)
+{
+    if (size.width() % 2 || size.height() <= 0) {
+        return false;
+    }
+    const double aspect = (size.width() / 2.0) / size.height();
+    return aspect >= 4.0 / 3.0 - 0.01 && aspect <= 2.0 + 0.01;
+}
+
 OutputModeline::OutputModeline()
     : OutputModeline(QSize(), 0, {})
 {
@@ -54,6 +63,14 @@ OutputModeline::OutputModeline(const QSize &size, uint32_t refreshRate, OutputMo
     , m_refreshRate(refreshRate)
     , m_flags(flags)
 {
+}
+
+QString OutputModeline::name() const
+{
+    return QStringLiteral("%1x%2%3@%4")
+        .arg(m_size.width()).arg(m_size.height())
+        .arg(m_flags & Flag::Interlaced ? QStringLiteral("i") : QString())
+        .arg(m_refreshRate / 1000.0, 0, 'f', 2);
 }
 
 bool OutputModeline::isEmpty() const
@@ -131,6 +148,11 @@ QSize OutputMode::size() const
 uint32_t OutputMode::refreshRate() const
 {
     return m_modeline.refreshRate();
+}
+
+QString OutputMode::name() const
+{
+    return m_modeline.name();
 }
 
 OutputModeline::Flags OutputMode::flags() const
@@ -563,7 +585,7 @@ bool LogicalOutput::isInternal() const
 
 bool LogicalOutput::hasStereoEyes() const
 {
-    return m_backendOutput->hasStereoEyes();
+    return m_backendOutput->hasStereoEyes() || m_stereoReplicas;
 }
 
 uint32_t LogicalOutput::refreshRate() const

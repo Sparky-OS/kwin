@@ -246,6 +246,17 @@ add_test(NAME kwin-testColorspaces COMMAND testColorspaces)
 ecm_mark_as_test(testColorspaces)
 
 ########################################################
+# Test the conversion table of a pair of colour descriptions
+########################################################
+add_executable(testColorConversion test_colorconversion.cpp)
+target_link_libraries(testColorConversion
+    Qt::Test
+    kwin
+)
+add_test(NAME kwin-testColorConversion COMMAND testColorConversion)
+ecm_mark_as_test(testColorConversion)
+
+########################################################
 # Test UInt32Serial
 ########################################################
 add_executable(testSerial serial_test.cpp)
@@ -369,6 +380,16 @@ add_executable(testStereoPattern test_stereo_pattern.cpp)
 target_link_libraries(testStereoPattern Qt::Test kwin)
 add_test(NAME kwin-testStereoPattern COMMAND testStereoPattern)
 ecm_mark_as_test(testStereoPattern)
+
+add_executable(testStereoDepthCoding test_stereo_depth_coding.cpp)
+target_link_libraries(testStereoDepthCoding Qt::Test kwin)
+add_test(NAME kwin-testStereoDepthCoding COMMAND testStereoDepthCoding)
+ecm_mark_as_test(testStereoDepthCoding)
+
+add_executable(testStereoDepthEstimate test_stereo_depth_estimate.cpp)
+target_link_libraries(testStereoDepthEstimate Qt::Test kwin)
+add_test(NAME kwin-testStereoDepthEstimate COMMAND testStereoDepthEstimate)
+ecm_mark_as_test(testStereoDepthEstimate)
 
 add_executable(testIzed3d test_ized3d.cpp)
 target_link_libraries(testIzed3d Qt::Test kwin)

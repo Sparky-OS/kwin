@@ -87,6 +87,15 @@ void SurfaceItem::setStereoContent(StereoContent content)
     }
 }
 
+void SurfaceItem::setStereoViewSource(const std::optional<RectF> &source)
+{
+    if (m_stereoViewSource != source) {
+        m_stereoViewSource = source;
+        discardQuads();
+        scheduleRepaint(rect());
+    }
+}
+
 // The eye's view in the surface's orientation (its half of the source box), mapped back
 // to buffer coordinates.
 WindowQuadList SurfaceItem::eyeQuads(StereoEye eye) const
@@ -100,8 +109,12 @@ WindowQuadList SurfaceItem::eyeQuads(StereoEye eye) const
         if (secondView) {
             view.translate(sourceBox.width() / 2, 0);
         }
+        if (m_stereoViewSource) {
+            view = m_stereoViewSource->translated(view.topLeft());
+        }
     }
-    return buildSourceQuads(m_surfaceToBufferTransform.map(view, orientedBufferSize));
+    return buildSourceQuads(m_surfaceToBufferTransform.map(view, orientedBufferSize),
+                            isSideBySideStereoContent(m_stereoContent) && m_stereoViewSource.has_value());
 }
 
 OutputTransform SurfaceItem::bufferTransform() const
@@ -165,7 +178,13 @@ void SurfaceItem::addDamage(const Region &region)
     m_lastDamage = now;
     m_damage += region;
 
-    const RectF sourceBox = m_bufferToSurfaceTransform.map(m_bufferSourceBox, m_bufferSize);
+    RectF sourceBox = m_bufferToSurfaceTransform.map(m_bufferSourceBox, m_bufferSize);
+    if (isSideBySideStereoContent(m_stereoContent)) {
+        // The buffer holds both views, each covering the whole surface: the scale of a view is the
+        // view's pixels to the surface, not both views'. Twice that scale would grow the damage by
+        // a pixel on each side and repaint the output next to a full screen stereo window.
+        sourceBox.setWidth(sourceBox.width() / 2);
+    }
     const qreal xScale = sourceBox.width() / m_destinationSize.width();
     const qreal yScale = sourceBox.height() / m_destinationSize.height();
     // each view of a stereo buffer covers the whole surface
@@ -179,7 +198,9 @@ void SurfaceItem::addDamage(const Region &region)
             // Simplified version of ceil(ceil(0.5 * output_scale / surface_scale) / output_scale)
             const int xPadding = std::ceil(0.5 / xScale);
             const int yPadding = std::ceil(0.5 / yScale);
-            viewDamage = viewDamage.grownBy(QMarginsF(xPadding, yPadding, xPadding, yPadding));
+            // the padding covers the filtering between the surface's pixels, it is not painted
+            // outside the surface: an output next to a full screen window has nothing to redraw
+            viewDamage = viewDamage.grownBy(QMarginsF(xPadding, yPadding, xPadding, yPadding)) & RegionF(rect());
         }
         scheduleRepaint(view, viewDamage);
     }
@@ -235,9 +256,14 @@ WindowQuadList SurfaceItem::buildQuads() const
     return buildSourceQuads(m_bufferSourceBox);
 }
 
-WindowQuadList SurfaceItem::buildSourceQuads(const RectF &bufferSourceBox) const
+RegionF SurfaceItem::shapeForSourceBox(const RectF &bufferSourceBox) const
 {
-    const RegionF region = shape();
+    return shape();
+}
+
+WindowQuadList SurfaceItem::buildSourceQuads(const RectF &bufferSourceBox, bool fractional) const
+{
+    const RegionF region = shapeForSourceBox(bufferSourceBox);
     WindowQuadList quads;
     quads.reserve(region.rects().size());
 
@@ -245,13 +271,16 @@ WindowQuadList SurfaceItem::buildSourceQuads(const RectF &bufferSourceBox) const
     const qreal xScale = sourceBox.width() / m_destinationSize.width();
     const qreal yScale = sourceBox.height() / m_destinationSize.height();
 
+    const auto sourcePoint = [fractional](const QPointF &point) {
+        return fractional ? point : snapToPixelGridF(point);
+    };
     for (const RectF &rect : region.rects()) {
         WindowQuad quad;
 
-        const QPointF bufferTopLeft = snapToPixelGridF(bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.left() * xScale, rect.top() * yScale), sourceBox.size()));
-        const QPointF bufferTopRight = snapToPixelGridF(bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.right() * xScale, rect.top() * yScale), sourceBox.size()));
-        const QPointF bufferBottomRight = snapToPixelGridF(bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.right() * xScale, rect.bottom() * yScale), sourceBox.size()));
-        const QPointF bufferBottomLeft = snapToPixelGridF(bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.left() * xScale, rect.bottom() * yScale), sourceBox.size()));
+        const QPointF bufferTopLeft = sourcePoint(bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.left() * xScale, rect.top() * yScale), sourceBox.size()));
+        const QPointF bufferTopRight = sourcePoint(bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.right() * xScale, rect.top() * yScale), sourceBox.size()));
+        const QPointF bufferBottomRight = sourcePoint(bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.right() * xScale, rect.bottom() * yScale), sourceBox.size()));
+        const QPointF bufferBottomLeft = sourcePoint(bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.left() * xScale, rect.bottom() * yScale), sourceBox.size()));
 
         quad[0] = WindowVertex(rect.topLeft(), bufferTopLeft);
         quad[1] = WindowVertex(rect.topRight(), bufferTopRight);

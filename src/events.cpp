@@ -27,6 +27,7 @@
 #include "wayland/xwaylandshell_v1.h"
 #include "wayland_server.h"
 #include "workspace.h"
+#include "x11stereochildren.h"
 #include "x11window.h"
 
 #include <xcb/xcb_icccm.h>
@@ -122,11 +123,57 @@ static Qt::MouseButton x11ToQtMouseButton(int button)
     return Qt::NoButton;
 }
 
+// The window a window-structure event was sent to when it came because that window's children are
+// watched (SubstructureNotify), or XCB_WINDOW_NONE: the parent of a CreateNotify, the event window of
+// the others when it is not the window the event is about.
+static xcb_window_t findSubstructureParent(xcb_generic_event_t *event)
+{
+    switch (event->response_type & ~0x80) {
+    case XCB_CREATE_NOTIFY:
+        return reinterpret_cast<xcb_create_notify_event_t *>(event)->parent;
+    case XCB_DESTROY_NOTIFY: {
+        const auto *e = reinterpret_cast<xcb_destroy_notify_event_t *>(event);
+        return e->event != e->window ? e->event : XCB_WINDOW_NONE;
+    }
+    case XCB_MAP_NOTIFY: {
+        const auto *e = reinterpret_cast<xcb_map_notify_event_t *>(event);
+        return e->event != e->window ? e->event : XCB_WINDOW_NONE;
+    }
+    case XCB_UNMAP_NOTIFY: {
+        const auto *e = reinterpret_cast<xcb_unmap_notify_event_t *>(event);
+        return e->event != e->window ? e->event : XCB_WINDOW_NONE;
+    }
+    case XCB_REPARENT_NOTIFY: {
+        const auto *e = reinterpret_cast<xcb_reparent_notify_event_t *>(event);
+        return e->event != e->window ? e->event : XCB_WINDOW_NONE;
+    }
+    case XCB_CONFIGURE_NOTIFY: {
+        const auto *e = reinterpret_cast<xcb_configure_notify_event_t *>(event);
+        return e->event != e->window ? e->event : XCB_WINDOW_NONE;
+    }
+    case XCB_CIRCULATE_NOTIFY: {
+        const auto *e = reinterpret_cast<xcb_circulate_notify_event_t *>(event);
+        return e->event != e->window ? e->event : XCB_WINDOW_NONE;
+    }
+    default:
+        return XCB_WINDOW_NONE;
+    }
+}
+
 /**
  * Handles workspace specific XCB event
  */
 void Workspace::workspaceEvent(xcb_generic_event_t *e)
 {
+    // a window inside an X11 window with stereo children appeared, moved, was restacked or went
+    // away: it may cover a child
+    if (const xcb_window_t parent = findSubstructureParent(e); parent != XCB_WINDOW_NONE) {
+        if (X11Window *window = findStereoChildParent(parent)) {
+            window->stereoChildren()->handleSubstructureEvent(e);
+            return;
+        }
+    }
+
     const xcb_window_t eventWindow = findEventWindow(e);
     if (eventWindow != XCB_WINDOW_NONE) {
         if (X11Window *window = findClient(eventWindow)) {
@@ -137,6 +184,9 @@ void Workspace::workspaceEvent(xcb_generic_event_t *e)
             if (window->windowEvent(e)) {
                 return;
             }
+        } else if (X11Window *window = findStereoChildOwner(eventWindow)) {
+            window->stereoChildren()->handleEvent(e);
+            return;
         }
     }
 
@@ -410,6 +460,13 @@ void X11Window::destroyNotifyEvent(xcb_destroy_notify_event_t *e)
  */
 void X11Window::clientMessageEvent(xcb_client_message_event_t *e)
 {
+    if (e->type == atoms->kde_net_wm_stereo_content_one_view_commit) {
+        if (e->format == 32 && e->data.data32[1] == 0 && e->data.data32[2] == 0
+            && e->data.data32[3] == 0 && e->data.data32[4] == 0) {
+            commitStereoOneViewPlace(e->data.data32[0]);
+        }
+        return;
+    }
     if (e->type == atoms->wl_surface_serial) {
         m_surfaceSerial = (uint64_t(e->data.data32[1]) << 32) | e->data.data32[0];
         if (XwaylandSurfaceV1Interface *xwaylandSurface = waylandServer()->xwaylandShell()->findSurface(m_surfaceSerial)) {
@@ -451,6 +508,19 @@ void X11Window::configureNotifyEvent(xcb_configure_notify_event_t *e)
  */
 void X11Window::configureRequestEvent(xcb_configure_request_event_t *e)
 {
+    xcb_configure_request_event_t nativeRequest;
+    if (hasStereoOneViewSize()) {
+        if (e->value_mask & XCB_CONFIG_WINDOW_WIDTH) {
+            m_programSize.setWidth(Xcb::fromXNative(e->width));
+        }
+        if (e->value_mask & XCB_CONFIG_WINDOW_HEIGHT) {
+            m_programSize.setHeight(Xcb::fromXNative(e->height));
+        }
+        configure(Xcb::toXNative(m_bufferGeometry));
+        nativeRequest = *e;
+        nativeRequest.value_mask &= ~(XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT);
+        e = &nativeRequest;
+    }
     if (isInteractiveResize() || isInteractiveMove()) {
         return; // we have better things to do right now
     }
@@ -546,6 +616,14 @@ void X11Window::propertyNotifyEvent(xcb_property_notify_event_t *e)
             getStereoContent();
         } else if (e->atom == atoms->kde_net_wm_stereo_content_class) {
             getStereoContentClass();
+        } else if (e->atom == atoms->kde_net_wm_stereo_content_version) {
+            getStereoContentVersion();
+        } else if (e->atom == atoms->kde_net_wm_stereo_content_one_view_size) {
+            getStereoContentOneViewSize();
+        } else if (e->atom == atoms->kde_net_wm_stereo_content_children) {
+            if (m_stereoChildren) {
+                m_stereoChildren->update();
+            }
         } else if (e->atom == atoms->xwayland_xrandr_emulation) {
             configure(Xcb::toXNative(m_bufferGeometry));
         }

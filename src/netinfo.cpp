@@ -121,8 +121,29 @@ RootInfo *RootInfo::create()
     // to programs looking at the root window; the value is the version of
     // the declaration KWin understands (1 layout, 2 also class and sub-class,
     // 3 also sizes a declaring program's X11 window: the program's own sizes
-    // are one view's, and KWin makes the X11 window hold both).
-    const uint32_t stereoContentSupported = 3;
+    // are one view's, and KWin makes the X11 window hold both; 4 also keeps
+    // the X11 window of a program that declares version 4 in
+    // _KDE_NET_WM_STEREO_CONTENT_VERSION one eye wide: its buffer holds both;
+    // 5 also shows the child windows a window lists in
+    // _KDE_NET_WM_STEREO_CONTENT_CHILDREN, each by its own declaration;
+    // 6 also takes the size one view is shown at from
+    // _KDE_NET_WM_STEREO_CONTENT_ONE_VIEW_SIZE: the X11 window keeps the
+    // program's own size, its views at their own resolution, and its place on
+    // screen is one view at that size, as a Wayland surface's viewport destination).
+    // 7 negotiates changes of that place with the client before applying them.
+    // 8 also places a child window independently of its native raster: from the child's own
+    // _KDE_NET_WM_STEREO_CONTENT_CHILD_PLACE (a rectangle in its parent and whether it is shown
+    // below the parent's own surface) or from the size one view is shown at in its own
+    // _KDE_NET_WM_STEREO_CONTENT_ONE_VIEW_SIZE, so a child may hold both views at full width or
+    // the native raster of a video while the ordinary window paints its controls above it.
+    // 9 also consumes child bounding shapes, independently for each packed eye.
+    // 10 also tells a window that declares stereo content the depth limits of the output it mainly
+    // sits on, in its own _KDE_NET_WM_STEREO_DEPTH_LIMITS (what kde_stereo_depth_v1.depth_limits
+    // carries to a Wayland surface), and keeps the property current.
+    // 11 also writes it on every child window listed in _KDE_NET_WM_STEREO_CONTENT_CHILDREN that
+    // declares stereo content, once KWin holds the child: a program that waits for the property
+    // on its child knows the child is redirected and a present that follows is shown as a pair.
+    const uint32_t stereoContentSupported = 11;
     xcb_change_property(kwinApp()->x11Connection(), XCB_PROP_MODE_REPLACE, kwinApp()->x11RootWindow(),
                         atoms->kde_net_wm_stereo_content_supported, XCB_ATOM_CARDINAL, 32, 1, &stereoContentSupported);
 

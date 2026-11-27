@@ -1,7 +1,25 @@
 [Desktop Entry]
 Type=Application
-Name=Headset View
-Comment=Choose fit, pan or zoom for a headset display
+Name=Throw view
+Name[es]=Vista de Throw (lanzar)
+Name[pl]=Widok funkcji Throw (przerzucić)
+Name[pt_BR]=Visão do Throw (jogar)
+Name[fr]=Vue de Throw (envoyer)
+Name[de]=Ansicht für Throw (senden)
+Name[ja]=Throw (送る) の表示
+Name[ko]=Throw (보내다) 화면
+Name[zh_CN]=Throw (发送) 视图
+Name[zh_TW]=Throw (傳送) 檢視
+Comment=Choose fit, pan or zoom for a Throw view
+Comment[es]=Elija cómo ajustar, desplazar o ampliar la vista de Throw (lanzar)
+Comment[pl]=Wybierz dopasowanie, przesuwanie lub powiększenie widoku funkcji Throw (przerzucić)
+Comment[pt_BR]=Escolha como ajustar, mover ou ampliar a visão do Throw (jogar)
+Comment[fr]=Choisissez l’ajustement, le déplacement ou le zoom de la vue de Throw (envoyer)
+Comment[de]=Ansicht für Throw (senden) einpassen, verschieben oder vergrößern
+Comment[ja]=Throw (送る) の表示を画面に合わせるか、移動するか、拡大するかを選びます
+Comment[ko]=Throw (보내다) 화면 맞춤, 이동 또는 확대를 선택합니다
+Comment[zh_CN]=选择如何适配、平移或缩放 Throw (发送) 视图
+Comment[zh_TW]=選擇如何配合、平移或縮放 Throw (傳送) 檢視
 Exec=kwin-headset-view
 Icon=video-display
 Categories=Qt;KDE;Settings;HardwareSettings;

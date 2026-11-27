@@ -14,10 +14,12 @@
 #include "drm_crtc.h"
 #include "drm_gpu.h"
 #include "drm_object.h"
+#include "drm_plane.h"
 #include "drm_property.h"
 
 #include <QCoreApplication>
 #include <QThread>
+#include <cmath>
 #include <set>
 
 using namespace std::chrono_literals;
@@ -92,9 +94,34 @@ void DrmAtomicCommit::addBuffer(DrmPlane *plane, const std::shared_ptr<DrmFrameb
     }
 }
 
-void DrmAtomicCommit::setFrameSequentialEye(DrmPipeline *pipeline, StereoEye eye)
+void DrmAtomicCommit::setFrameSequentialEye(DrmPipeline *pipeline, StereoEye eye, DrmPlane *plane, std::array<uint32_t, 2> sourceX,
+                                            std::optional<std::chrono::steady_clock::time_point> target)
 {
-    m_frameSequentialEyes[pipeline] = eye;
+    m_frameSequentialEyes[pipeline] = FrameSequentialEye{
+        .chosen = eye,
+        .committed = eye,
+        .plane = plane,
+        .sourceX = sourceX,
+        .target = target,
+    };
+}
+
+void DrmAtomicCommit::retargetFrameSequentialEyes(std::chrono::steady_clock::time_point landing, std::chrono::nanoseconds refreshDuration)
+{
+    if (refreshDuration <= std::chrono::nanoseconds::zero()) {
+        return;
+    }
+    for (auto &[pipeline, eye] : m_frameSequentialEyes) {
+        if (!eye.plane || !eye.target) {
+            continue;
+        }
+        const int64_t later = std::llround(double((landing - *eye.target).count()) / double(refreshDuration.count()));
+        const StereoEye shown = (later % 2) ? (eye.chosen == StereoEye::Left ? StereoEye::Right : StereoEye::Left) : eye.chosen;
+        if (shown != eye.committed) {
+            addProperty(eye.plane->srcX, uint64_t(eye.sourceX[shown == StereoEye::Left ? 0 : 1]) << 16);
+            eye.committed = shown;
+        }
+    }
 }
 
 void DrmAtomicCommit::setVrr(DrmCrtc *crtc, bool vrr)
@@ -180,9 +207,9 @@ void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds timestamp, std::optio
             m_firstPageflipTimestamp = timestamp;
         }
         --m_pendingPageflips;
-        if (m_pendingPageflips > 0) {
-            return;
-        }
+        return;
+    }
+    if (m_firstPageflipTimestamp) {
         qCDebug(KWIN_DRM) << "Stereo pair pageflip gap"
                           << std::chrono::duration_cast<std::chrono::microseconds>(timestamp - *m_firstPageflipTimestamp).count() << "us";
     }
@@ -204,21 +231,28 @@ void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds timestamp, std::optio
         frame->presented(timestamp, m_mode);
     }
     m_frames.clear();
-    // The first pipeline's commit thread can destroy this commit in pageFlipped().
+    // The commit thread that owns this commit destroys it in pageFlipped(). The pipelines
+    // of a stereo pair's commit release only this commit, not one their other thread has in flight.
+    const DrmCommit *pairCommit = !m_modeset && m_pipelines.size() > 1 ? this : nullptr;
+    const QList<DrmPipeline *> gpuPipelines = m_gpu->pipelines();
     QList<std::pair<DrmPipeline *, std::optional<StereoEye>>> completedPipelines;
     completedPipelines.reserve(m_pipelines.size());
     for (const auto pipeline : std::as_const(m_pipelines)) {
+        // an output of a stereo pair can be removed while their commit is in flight
+        if (pairCommit && !gpuPipelines.contains(pipeline)) {
+            continue;
+        }
         completedPipelines.emplace_back(pipeline, frameSequentialEye(pipeline));
     }
     for (const auto &[pipeline, eye] : std::as_const(completedPipelines)) {
-        pipeline->pageFlipped(timestamp, sequence, eye);
+        pipeline->pageFlipped(timestamp, sequence, eye, pairCommit);
     }
 }
 
 std::optional<StereoEye> DrmAtomicCommit::frameSequentialEye(DrmPipeline *pipeline) const
 {
     if (const auto it = m_frameSequentialEyes.find(pipeline); it != m_frameSequentialEyes.end()) {
-        return it->second;
+        return it->second.committed;
     }
     return std::nullopt;
 }

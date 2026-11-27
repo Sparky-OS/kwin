@@ -1072,6 +1072,32 @@ public:
     ~StereoContentV1() override;
 };
 
+class StereoDepthV1 : public QObject, public QtWayland::kde_stereo_depth_v1
+{
+    Q_OBJECT
+
+public:
+    explicit StereoDepthV1(::kde_stereo_depth_v1 *object);
+    ~StereoDepthV1() override;
+
+    // the last depth_state, and how many arrived
+    bool awake = false;
+    uint32_t outputEdges = 0;
+    int states = 0;
+    // the last depth_limits (pixels of a view 1920 wide), and how many arrived
+    double sunk = 0;
+    double popped = 0;
+    int limits = 0;
+
+Q_SIGNALS:
+    void stateReceived();
+    void limitsReceived();
+
+protected:
+    void kde_stereo_depth_v1_depth_state(uint32_t awake, uint32_t output_edges) override;
+    void kde_stereo_depth_v1_depth_limits(wl_fixed_t sunk, wl_fixed_t popped) override;
+};
+
 class WlKeyboard;
 class WlPointer;
 class WlTouch;
@@ -1171,7 +1197,11 @@ public:
 
 struct Connection
 {
-    static std::unique_ptr<Connection> setup(AdditionalWaylandInterfaces interfaces = AdditionalWaylandInterfaces());
+    /**
+     * Connects to the compositor, through @a socket when it is given (the client's end of a
+     * connection the compositor made, such as the screen locker's).
+     */
+    static std::unique_ptr<Connection> setup(AdditionalWaylandInterfaces interfaces = AdditionalWaylandInterfaces(), int socket = -1);
     ~Connection();
 
     bool sync();
@@ -1262,7 +1292,7 @@ void tabletToolTipEvent(const QPointF &pos, qreal pressure, qreal xTilt, qreal y
  * @returns @c true if created successfully, @c false if there was an error
  * @see destroyWaylandConnection
  */
-bool setupWaylandConnection(AdditionalWaylandInterfaces flags = AdditionalWaylandInterfaces());
+bool setupWaylandConnection(AdditionalWaylandInterfaces flags = AdditionalWaylandInterfaces(), int socket = -1);
 
 /**
  * Destroys the Wayland Connection created with @link{setupWaylandConnection}.
@@ -1650,5 +1680,21 @@ Q_DECLARE_METATYPE(QtWayland::zxdg_toplevel_decoration_v1::mode)
 
 #define WAYLANDTEST_MAIN(TestObject) WAYLANDTEST_MAIN_OPT(TestObject, false, {})
 #define WAYLAND_DRM_TEST_MAIN(TestObject) WAYLANDTEST_MAIN_OPT(TestObject, true, {})
+
+// A manually redirected X11 child window gets a surface of its own only from an Xwayland that
+// carries the Sparky Stereo OS patches for redirected children (xwayland/0001, 0002 and 0006):
+// the surface-per-window rule of stock Xwayland gives a child the surface of its toplevel, and
+// KDE's CI images carry stock Xwayland. Without that surface KWin cannot show the child per eye,
+// and the test has nothing to measure: it is skipped, unless KWIN_TEST_XWAYLAND_CHILD_SURFACES
+// is set to 1, which says "this Xwayland has the patches" (the local CI image with them sets it),
+// and then a missing surface fails the test.
+#define KWIN_WAIT_FOR_STEREO_CHILD_SURFACE(child)                                                                                         \
+    if (!QTest::qWaitFor([&]() { return !(child)->surface.isNull(); }, 5000)) {                                                           \
+        if (qEnvironmentVariableIntValue("KWIN_TEST_XWAYLAND_CHILD_SURFACES") == 1) {                                                     \
+            QFAIL("Xwayland gave the stereo child window no surface, though KWIN_TEST_XWAYLAND_CHILD_SURFACES=1 says it has the patches"); \
+        } else {                                                                                                                      \
+            QSKIP("this Xwayland gives a redirected child window no surface of its own (stock Xwayland, without the Sparky Stereo patches)"); \
+        }                                                                                                                             \
+    }
 
 #endif

@@ -25,6 +25,7 @@
 #include "drm_output.h"
 #include "drm_pipeline.h"
 #include "drm_plane.h"
+#include "drm_stereo.h"
 #include "drm_virtual_output.h"
 #include "utils/envvar.h"
 
@@ -308,6 +309,12 @@ bool DrmGpu::updateOutputs()
             existing.push_back(it->get());
         }
     }
+    // before the outputs list their modes: which 2D modes the kernel takes in DisplayPort frame sequential
+    for (DrmConnector *conn : std::as_const(existing)) {
+        if (conn->isConnected()) {
+            probeFrameSequential(conn);
+        }
+    }
     for (auto it = m_connectors.begin(); it != m_connectors.end();) {
         DrmConnector *conn = it->get();
         const auto output = findOutput(conn->id());
@@ -345,6 +352,83 @@ bool DrmGpu::updateOutputs()
         }
     }
     return true;
+}
+
+/**
+ * DisplayPort's frame sequential stereo is offered as a twin of a 2D mode only where the kernel takes it:
+ * the driver alternates the eyes and signals them on connectors that opted in, and refuses the layout
+ * everywhere else. So each 2D mode at 100 Hz or more (the rate per eye is half the refresh) is tested once
+ * per mode list with a TEST_ONLY commit, on the connector's CRTC or a free one, with a primary plane
+ * covering the frame of both eyes; nothing is shown or changed.
+ */
+void DrmGpu::probeFrameSequential(DrmConnector *connector)
+{
+    QList<std::shared_ptr<DrmConnectorMode>> candidates;
+    QSize frame;
+    for (const auto &mode : connector->modes()) {
+        if (mode->frameSequentialAccepted().has_value()) {
+            continue;
+        }
+        if (stereoLayoutForMode(mode->flags()) != StereoLayout::None || mode->refreshRate() < 100000
+            || (mode->flags() & OutputModeline::Flag::Generated) || mode->requiresYcbcr420()) {
+            mode->setFrameSequentialAccepted(false);
+            continue;
+        }
+        candidates.push_back(mode);
+        frame = frame.expandedTo(QSize(2 * mode->size().width(), mode->size().height()));
+    }
+    // untested modes are tried again at the next update, when a CRTC or a buffer may be there
+    if (candidates.isEmpty() || !m_atomicModeSetting || !m_isActive) {
+        return;
+    }
+    DrmCrtc *crtc = nullptr;
+    const uint32_t currentCrtc = connector->crtcId.value();
+    for (const auto &candidate : m_crtcs) {
+        if (candidate->id() == currentCrtc) {
+            crtc = candidate.get();
+            break;
+        }
+    }
+    if (!crtc) {
+        for (const auto &candidate : m_crtcs) {
+            const bool held = candidate->active.value() || std::ranges::any_of(m_pipelines, [&candidate](DrmPipeline *pipeline) {
+                return pipeline->crtc() == candidate.get();
+            });
+            if (connector->isCrtcSupported(candidate.get()) && !held) {
+                crtc = candidate.get();
+                break;
+            }
+        }
+    }
+    if (!crtc) {
+        qCDebug(KWIN_DRM) << "No free CRTC to test frame sequential stereo on" << connector->connectorName();
+        return;
+    }
+    // a dumb buffer, linear, which every driver that scans out takes; where the driver takes the layout
+    // only from linear buffers, the output's configuration test falls back to them (testLinearScanout())
+    GraphicsBuffer *buffer = m_drmDevice->allocator()->allocate(GraphicsBufferOptions{
+        .size = frame,
+        .format = DRM_FORMAT_XRGB8888,
+        .software = true,
+    });
+    if (!buffer) {
+        qCDebug(KWIN_DRM) << "No buffer to test frame sequential stereo on" << connector->connectorName();
+        return;
+    }
+    const auto dropBuffer = qScopeGuard([buffer]() {
+        buffer->drop();
+    });
+    const auto framebuffer = importBuffer(buffer, FileDescriptor{});
+    if (!framebuffer) {
+        return;
+    }
+    for (const auto &mode : std::as_const(candidates)) {
+        const auto twin = std::make_shared<DrmConnectorMode>(mode, OutputModeline::Flag::Stereo3DSequentialDisplayPort);
+        const bool accepted = connector->testFrameSequential(crtc, twin, framebuffer);
+        mode->setFrameSequentialAccepted(accepted);
+        qCDebug(KWIN_DRM) << "Frame sequential stereo on" << connector->connectorName() << mode->name()
+                          << (accepted ? "accepted" : "refused");
+    }
 }
 
 void DrmGpu::removeOutputs()
@@ -457,6 +541,58 @@ DrmPipeline::Error DrmGpu::testPendingConfiguration()
         m_forceLowBandwidthMode = true;
         err = checkCrtcAssignment(connectors, crtcs, std::chrono::steady_clock::now() + s_checkCrtcTimeout);
     }
+    if (m_addFB2ModifiersSupported && (err == DrmPipeline::Error::InvalidArguments || err == DrmPipeline::Error::TestBufferFailed || err == DrmPipeline::Error::Unknown)) {
+        // another possibility is a layout the driver only scans out of linear buffers,
+        // like amdgpu with DisplayPort's frame sequential stereo
+        const bool lowBandwidth = m_forceLowBandwidthMode;
+        m_forceLowBandwidthMode = false;
+        if (testLinearScanout(connectors, crtcs) == DrmPipeline::Error::None) {
+            return DrmPipeline::Error::None;
+        }
+        m_forceLowBandwidthMode = lowBandwidth;
+    }
+    return err;
+}
+
+/**
+ * Tests the pending configuration again with linear buffers on the primary planes: each enabled
+ * output on its own first, so that the others keep the buffers they have, then all of them.
+ * What passes is kept for the output's mode (DrmPipeline::setLinearScanout()); otherwise nothing changes.
+ */
+DrmPipeline::Error DrmGpu::testLinearScanout(const QList<DrmConnector *> &connectors, const QList<DrmCrtc *> &crtcs)
+{
+    QList<DrmPipeline *> candidates;
+    for (DrmPipeline *pipeline : std::as_const(m_pipelines)) {
+        if (pipeline->enabled() && !pipeline->linearScanout() && !pipeline->output()->lease()) {
+            candidates.push_back(pipeline);
+        }
+    }
+    DrmPipeline::Error err = DrmPipeline::Error::InvalidArguments;
+    const auto testWithLinear = [&](const QList<DrmPipeline *> &linear) {
+        for (DrmPipeline *pipeline : linear) {
+            pipeline->setLinearScanout(true);
+        }
+        err = checkCrtcAssignment(connectors, crtcs, std::chrono::steady_clock::now() + s_checkCrtcTimeout);
+        if (err == DrmPipeline::Error::None) {
+            qCDebug(KWIN_DRM) << "The output configuration needs linear buffers on" << linear.size() << "output(s)";
+            return true;
+        }
+        for (DrmPipeline *pipeline : linear) {
+            pipeline->setLinearScanout(false);
+        }
+        return false;
+    };
+    for (DrmPipeline *pipeline : std::as_const(candidates)) {
+        if (testWithLinear({pipeline})) {
+            return err;
+        }
+        if (err == DrmPipeline::Error::NoPermission || err == DrmPipeline::Error::FramePending || err == DrmPipeline::Error::Timeout) {
+            return err;
+        }
+    }
+    if (candidates.size() > 1) {
+        testWithLinear(candidates);
+    }
     return err;
 }
 
@@ -503,7 +639,8 @@ DrmPipeline::Error DrmGpu::testPipelines()
                 layer->setTargetRect(Rect(QPoint(0, 0), pipeline->mode()->size()));
                 layer->setSourceRect(Rect(QPoint(0, 0), pipeline->mode()->size()));
                 layer->setEnabled(true);
-                // ensure we have suitable buffers for the test
+                // ensure we have suitable buffers for the test, not the buffer of a stereo pair's partner
+                layer->clearSharedBuffer();
                 if (!layer->preparePresentationTest()) {
                     return DrmPipeline::Error::InvalidArguments;
                 }
@@ -604,18 +741,22 @@ void DrmGpu::addDefunctCommit(std::unique_ptr<DrmCommit> &&commit)
 
 DrmPipeline::Error DrmGpu::presentStereoPair(DrmOutput *output, const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame)
 {
-    if (!output->isStereoPair()) {
-        return output->pipeline()->present(layersToUpdate, frame);
-    }
+    // An output scans out its own buffer, unless it is the second of a pair below.
+    output->setSharedPrimaryBuffer(nullptr);
     DrmOutput *partner = nullptr;
-    for (DrmOutput *candidate : std::as_const(m_drmOutputs)) {
-        if (candidate != output && candidate->uuid() == output->stereoPartner() && candidate->isEnabled()) {
-            partner = candidate;
-            break;
+    if (output->isStereoPair()) {
+        for (DrmOutput *candidate : std::as_const(m_drmOutputs)) {
+            if (candidate != output && candidate->uuid() == output->stereoPartner() && candidate->isEnabled()) {
+                partner = candidate;
+                break;
+            }
         }
     }
     if (!partner || partner->stereoPartner() != output->uuid() || partner->stereoPairMode() != output->stereoPairMode()) {
-        return DrmPipeline::Error::InvalidArguments;
+        // Not paired, or the partner is on another GPU or gone: the pair can't share
+        // one commit, so this output shows its own eye from its own buffer.
+        releaseStereoPair(output);
+        return output->pipeline()->present(layersToUpdate, frame);
     }
     QString firstUuid = output->uuid();
     QString secondUuid = partner->uuid();
@@ -679,13 +820,31 @@ DrmPipeline::Error DrmGpu::presentStereoPair(DrmOutput *output, const QList<Outp
         }
         pipeline->m_next.needsModesetProperties = pipeline->m_pending.needsModesetProperties = false;
     }
-    first.output->pipeline()->commitThread()->addCommit(std::move(commit));
+    // Both outputs' page flips complete this commit, so it always goes to the same one of
+    // their commit threads, which then never has it in flight beside a commit of the other.
+    DrmOutput *owner = output->uuid() == firstUuid ? output : partner;
+    owner->pipeline()->commitThread()->addCommit(std::move(commit));
     return DrmPipeline::Error::None;
+}
+
+void DrmGpu::releaseStereoPair(DrmOutput *output)
+{
+    // A frame waiting for a partner that changed or went away would never be presented,
+    // and its output would never render again. Dropping it lets its render loop continue.
+    const QString uuid = output->uuid();
+    for (auto it = m_pendingStereoPairs.begin(); it != m_pendingStereoPairs.end();) {
+        if (it->output == output || it.key().split(QLatin1Char('\n')).contains(uuid)) {
+            it = m_pendingStereoPairs.erase(it);
+        } else {
+            it++;
+        }
+    }
 }
 
 void DrmGpu::removeOutput(DrmOutput *output)
 {
     qCDebug(KWIN_DRM) << "Removing output" << output;
+    releaseStereoPair(output);
     m_drmOutputs.removeOne(output);
     Q_EMIT outputRemoved(output);
     m_pipelines.removeOne(output->pipeline());

@@ -11,6 +11,9 @@
 
 #include "compositor.h"
 #include "core/backendoutput.h"
+#include "core/colorconversion.h"
+#include "core/stereoeyepair.h"
+#include "core/syncobjtimeline.h"
 #include "core/output.h"
 #include "core/outputbackend.h"
 #include "core/renderbackend.h"
@@ -19,12 +22,19 @@
 #include "opengl/eglbackend.h"
 #include "opengl/egldisplay.h"
 #include "opengl/eglcontext.h"
+#include "opengl/eglnativefence.h"
+#include "opengl/eglswapchain.h"
+#include "opengl/glshadermanager.h"
+#include "opengl/glshader.h"
+#include "kwinscreencast_logging.h"
+#include "utils/stereoreplicaproblems.h"
 #include "opengl/glframebuffer.h"
 #include "opengl/gltexture.h"
 #include "scene/workspacescene.h"
 #include "scene/itemrenderer.h"
 
 #include <QScopeGuard>
+#include <algorithm>
 #include "workspace.h"
 #include "window.h"
 
@@ -86,8 +96,7 @@ quint32 OutputScreenCastSource::drmFormat() const
 
 static bool isSplitEyeCapture(BackendOutput *output)
 {
-    return output->isSplitEyeDisplay()
-        && output->currentMode()->flags().testFlag(OutputModeline::Flag::Stereo3DSideBySideHalf);
+    return output->isSplitEyeDisplay();
 }
 
 BackendOutput *OutputScreenCastSource::backendOutput() const
@@ -141,7 +150,8 @@ QPoint OutputScreenCastSource::renderOffset() const
 QSize OutputScreenCastSource::textureSize() const
 {
     if (isSplitEyeCapture(backendOutput())) {
-        return backendOutput()->modeSize();
+        const QSize eye = backendOutput()->viewSize();
+        return QSize(eye.width() * 2, eye.height());
     }
     return m_panel ? m_panel->pixelSize() : m_output->pixelSize();
 }
@@ -196,9 +206,78 @@ Region OutputScreenCastSource::render(GLFramebuffer *target, const Region &buffe
     return bufferDamage;
 }
 
+bool OutputScreenCastSource::copyStereoEyes(const RenderTarget &target, GLFramebuffer *streamTarget)
+{
+    // A filtered capture must still paint its own view. Never copy a window or cursor
+    // the person asked to leave out of the stream.
+    if (!m_panel || m_panel->replicationSource().isEmpty() || captureViewport() != m_output->geometryF()
+        || backendOutput()->transform() != OutputTransform::Normal
+        || std::ranges::any_of(workspace()->windows(), [this](Window *window) {
+               return window->excludeFromCapture() || (m_pidToHide && window->pid() == *m_pidToHide);
+           })) {
+        return false;
+    }
+    bool hdrContent = false;
+    bool cursorVisible = false;
+    const auto eyes = Compositor::self()->composedEyes(m_output, &hdrContent, &cursorVisible);
+    if (!m_renderCursor && cursorVisible) {
+        return false;
+    }
+    if (!eyes || !eyes->left || !eyes->right || eyes->owner != EglContext::currentContext()
+        || eyes->transform != OutputTransform(OutputTransform::Normal).combine(OutputTransform::FlipY)) {
+        return false;
+    }
+    const auto conversion = ColorConversionTable::forCopy(eyes->blendingColor, target.colorDescription(), hdrContent, nullptr);
+    if (!conversion) {
+        return false;
+    }
+    const Rect place = target.transform().map(m_sceneView->deviceRect(), target.transformedSize()) & Rect(QPoint(), target.size());
+    if (place.isEmpty() || place != target.transform().map(m_sceneView->deviceRect(), target.transformedSize())) {
+        return false;
+    }
+    GLFramebuffer *destination = target.framebuffer();
+    GLFramebuffer::pushFramebuffer(destination);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    GLFramebuffer::popFramebuffer();
+    for (int eye = 0; eye < 2; ++eye) {
+        const auto &slot = (eye == 0) != backendOutput()->stereoSwapEyes() ? eyes->left : eyes->right;
+        GLFramebuffer::pushFramebuffer(destination);
+        QMatrix4x4 matrix;
+        matrix.ortho(QRectF(QPointF(), destination->size()));
+        matrix.translate(place.x(), place.y());
+        ShaderBinder binder(ShaderTrait::MapTexture | ShaderTrait::TransformColorspace);
+        binder.shader()->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, matrix);
+        binder.shader()->setColorspaceUniforms(*conversion);
+        slot->texture()->setFilter(GL_LINEAR);
+        glDisable(GL_BLEND);
+        slot->texture()->render(Rect(QPoint(), eyes->size), Region::infinite(), place.size(), 1);
+        GLFramebuffer::popFramebuffer();
+        GLFramebuffer::pushFramebuffer(destination);
+        streamTarget->blitFromFramebuffer(Rect(QPoint(), destination->size()), Rect(QPoint(eye * destination->size().width(), 0), destination->size()), GL_NEAREST);
+        GLFramebuffer::popFramebuffer();
+    }
+    EGLNativeFence fence(EglContext::currentContext()->displayObject());
+    if (fence.isValid()) {
+        if (eyes->leftHold) {
+            eyes->leftHold->addReleaseFence(fence.fileDescriptor());
+        }
+        if (eyes->rightHold) {
+            eyes->rightHold->addReleaseFence(fence.fileDescriptor());
+        }
+    }
+    qCDebug(KWIN_SCREENCAST, "stereo-replica: %s stream scene passes 0, eye copies 2", qPrintable(m_panel->name()));
+    return true;
+}
+
 Region OutputScreenCastSource::renderStereo(GLFramebuffer *target)
 {
     updateView();
+    // Until a complete pair reaches the stream, retain a visible failure rather
+    // than returning an empty update without telling the person.
+    auto reportFailure = qScopeGuard([this] {
+        setStereoReplicaProblem(backendOutput(), StereoReplicaFailure::EyeBuffer, true);
+    });
     const QSize eyeSize = backendOutput()->viewSize();
     if (target->size() != textureSize()) {
         return Region{};
@@ -234,8 +313,18 @@ Region OutputScreenCastSource::renderStereo(GLFramebuffer *target)
     renderer->setStereoCapture(true);
     m_sceneView->prePaint();
     m_layer->resetRepaints();
+    if (copyStereoEyes(beginInfo->renderTarget, target)) {
+        m_sceneView->postPaint();
+        if (!m_layer->endFrame(eyeDamage, eyeDamage, nullptr)) {
+            return Region{};
+        }
+        reportFailure.dismiss();
+        setStereoReplicaProblem(backendOutput(), std::nullopt, true);
+        return Rect(QPoint(), target->size());
+    }
+    qCDebug(KWIN_SCREENCAST, "stereo-replica: %s stream scene passes 2", qPrintable(backendOutput()->name()));
     for (int eye = 0; eye < 2; ++eye) {
-        renderer->setStereoEye(eye == 0 ? StereoEye::Left : StereoEye::Right);
+        renderer->setStereoEye((eye == 0) != backendOutput()->stereoSwapEyes() ? StereoEye::Left : StereoEye::Right);
         m_sceneView->paint(beginInfo->renderTarget, m_sceneView->renderOffset(), eyeDamage);
         GLFramebuffer::pushFramebuffer(m_eyeFramebuffer.get());
         target->blitFromFramebuffer(Rect(QPoint(), eyeSize), Rect(QPoint(eye * eyeSize.width(), 0), eyeSize), GL_NEAREST);
@@ -245,6 +334,8 @@ Region OutputScreenCastSource::renderStereo(GLFramebuffer *target)
     if (!m_layer->endFrame(eyeDamage, eyeDamage, nullptr)) {
         return Region{};
     }
+    reportFailure.dismiss();
+    setStereoReplicaProblem(backendOutput(), std::nullopt, true);
     return Rect(QPoint(), target->size());
 }
 

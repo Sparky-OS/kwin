@@ -11,10 +11,12 @@
 #include <QHash>
 #include <QMap>
 #include <QPointer>
+#include <array>
 #include <chrono>
 #include <optional>
 
 #include "core/outputlayer.h"
+#include "core/stereoeyepair.h"
 #include "drm_plane.h"
 #include "drm_stereo.h"
 #include "opengl/gltexture.h"
@@ -75,6 +77,21 @@ public:
      * startRendering() and endRendering(); without it the left eye is shown in both.
      */
     std::optional<OutputLayerBeginFrameInfo> startRightEye();
+    /**
+     * The depth, graphics and graphics-depth pictures of the picture and depth layouts, one
+     * eye in size like the shadow buffer; call it between startRendering() and endRendering().
+     * A picture not drawn in a frame is sent black.
+     */
+    std::optional<OutputLayerBeginFrameInfo> startStereoPlane(StereoPlane plane);
+
+    /**
+     * With stereo eyes and a shadow buffer, keeps the eyes of each frame for outputs that
+     * replicate this one (see StereoEyePair); false lets the buffers go back to the swapchain.
+     */
+    void setShareEyes(bool share);
+    std::shared_ptr<StereoEyePair> composedEyes() const;
+    /** whether the eyes' buffers were made on this surface's device */
+    bool isSameDevice(const void *owner) const;
 
     void destroyResources();
     EglGbmBackend *eglBackend() const;
@@ -108,6 +125,8 @@ private:
         BufferTarget bufferTarget;
         double scale = 1;
         uint32_t requiredAlphaBits = 0;
+        // made for formats that allow only linear buffers
+        bool linearOnly = false;
 
         // for color management
         bool needsShadowBuffer = false;
@@ -125,6 +144,9 @@ private:
         std::shared_ptr<EglSwapchain> rightShadowSwapchain;
         std::shared_ptr<EglSwapchainSlot> currentRightShadowSlot;
         DamageJournal rightShadowDamageJournal;
+        // the depth, graphics and graphics-depth pictures of the picture and depth layouts
+        std::array<std::shared_ptr<EglSwapchain>, 3> planeSwapchains;
+        std::array<std::shared_ptr<EglSwapchainSlot>, 3> currentPlaneSlots;
         BackendOutput::ColorPowerTradeoff tradeoff = BackendOutput::ColorPowerTradeoff::PreferEfficiency;
 
         std::unique_ptr<GLRenderTimeQuery> compositingTimeQuery;
@@ -138,6 +160,8 @@ private:
         bool anaglyphShaderFailed = false;
     };
     bool drawStereoPattern(const QSize &fboSize, const Region &repaint);
+    bool drawLineAlternative(const QSize &fboSize, const Region &repaint);
+    void drawPictureAndDepth(const QSize &fboSize, const OutputTransform &mapping, const QSize &rotatedSize);
     bool drawAnaglyph(const QSize &fboSize, const Region &repaint);
     bool drawIzed3d(const QSize &fboSize, const Region &repaint);
     bool checkSurface(const QSize &size, const FormatModifierMap &formats, BackendOutput::ColorPowerTradeoff tradeoff, uint32_t requiredAlphaBits);
@@ -157,6 +181,9 @@ private:
     DrmGpu *const m_gpu;
     EglGbmBackend *const m_eglBackend;
     StereoLayout m_stereoLayout = StereoLayout::None;
+    bool m_shareEyes = false;
+    std::shared_ptr<StereoEyePair> m_composedEyes;
+    quint64 m_eyesGeneration = 0;
     // frame packing and side by side full: one eye's size, and where the right eye starts
     QSize m_eyeSize;
     QPoint m_rightEyeOffset;

@@ -104,6 +104,7 @@ void DrmVirtualOutput::applyChanges(const OutputConfiguration &config)
     next.enabled = props->enabled.value_or(m_state.enabled);
     next.anaglyph = props->anaglyph.value_or(m_state.anaglyph);
     next.otherStereoFormats = props->otherStereoFormats.value_or(m_state.otherStereoFormats);
+    next.stereoGlasses = props->stereoGlasses.value_or(m_state.stereoGlasses);
     next.transform = props->transform.value_or(m_state.transform);
     next.position = props->pos.value_or(m_state.position);
     next.scale = props->scale.value_or(m_state.scale);
@@ -117,6 +118,9 @@ void DrmVirtualOutput::applyChanges(const OutputConfiguration &config)
     next.stereoSwapEyes = props->stereoSwapEyes.value_or(m_state.stereoSwapEyes);
     next.ized3dMode = props->ized3dMode.value_or(m_state.ized3dMode);
     next.ized3dTransfer = props->ized3dTransfer.value_or(m_state.ized3dTransfer);
+    next.sideBySideFullTiming = props->sideBySideFullTiming.value_or(m_state.sideBySideFullTiming);
+    next.stereoDepthSource = props->stereoDepthSource.value_or(m_state.stereoDepthSource);
+    next.stereoViewingDistance = props->stereoViewingDistance.value_or(m_state.stereoViewingDistance);
     next.priority = props->priority.value_or(m_state.priority);
     next.deviceOffset = props->deviceOffset.value_or(m_state.deviceOffset);
     if (props->customModes.has_value()) {

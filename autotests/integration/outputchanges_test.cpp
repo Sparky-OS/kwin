@@ -27,6 +27,10 @@
 #include <xcb/xcb_icccm.h>
 #endif
 
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QScopeGuard>
 #include <ranges>
 
 using namespace std::chrono_literals;
@@ -38,6 +42,7 @@ enum class DeviceType {
     Desktop,
     Laptop,
     Phone,
+    Handheld,
 };
 
 class LidSwitch : public InputDevice
@@ -136,6 +141,8 @@ private Q_SLOTS:
     void testGeneratePartialConfigs();
     void testColorPowerTradeoffDefault();
     void testVirtualStereoRestore();
+    void testInterlacedRestore_data();
+    void testInterlacedRestore();
     void testVirtualStereoAutomaticPicks();
     void testAutorotate_data();
     void testAutorotate();
@@ -150,6 +157,8 @@ private Q_SLOTS:
 
     void testMirroring_data();
     void testMirroring();
+    void testMirroringStereoComposition_data();
+    void testMirroringStereoComposition();
 
     void testAutoBrightness();
     void testPerOutputDesktopsOutputToggle();
@@ -1392,6 +1401,18 @@ static QByteArray readEdid(const QString &path)
     return file.readAll();
 }
 
+// A 13.3 inch full HD notebook panel whose EDID gives two sizes: 29 x 17 cm in the screen size
+// field, which is the panel, and 344 x 193 mm in its first detailed timing, which is a 15.5 inch one.
+static QByteArray denseNotebookPanelEdid()
+{
+    return QByteArray::fromHex(
+        "00ffffffffffff0034a9a29600000000ff170104a51d1178029521a653539825"
+        "0b505400000001010101010101010101010101010101023a805871380d402c06"
+        "920058c11000001e023a8058713830422c06920058c11000001e000000fd0026"
+        "3e40430f010a202020202020000000fc005656593133463030314731300a0010"
+    );
+}
+
 void OutputChangesTest::testGenerateConfigs_data()
 {
     QTest::addColumn<DeviceType>("deviceType");
@@ -1530,6 +1551,7 @@ void OutputChangesTest::testGenerateConfigs_data()
            }
         << OutputModeline(QSize(3840, 2400), 60000, OutputModeline::Flag::Preferred) << 2.60 << true;
 
+    // the Steam Deck is considered a laptop because it has a (virtual) lid switch device
     QTest::addRow("SteamDeck OLED")
         << DeviceType::Laptop
         << Test::OutputInfo{
@@ -1540,6 +1562,91 @@ void OutputChangesTest::testGenerateConfigs_data()
                .panelOrientation = OutputTransform::Kind::Rotate90,
            }
         << OutputModeline(QSize(800, 1280), 90000ul, OutputModeline::Flag::Preferred) << 1.0 << true;
+
+    QTest::addRow("13.3\" full HD convertible, two sizes in the EDID")
+        << DeviceType::Handheld
+        << Test::OutputInfo{
+               .geometry = Rect(0, 0, 1920, 1080),
+               .internal = true,
+               .modes = {OutputModeline(QSize(1920, 1080), 60000, OutputModeline::Flag::Preferred)},
+               .edid = denseNotebookPanelEdid(),
+           }
+        << OutputModeline(QSize(1920, 1080), 60000ul, OutputModeline::Flag::Preferred) << 1.25 << true;
+
+    QTest::addRow("13.3\" full HD notebook with a lid, two sizes in the EDID")
+        << DeviceType::Laptop
+        << Test::OutputInfo{
+               .geometry = Rect(0, 0, 1920, 1080),
+               .internal = true,
+               .modes = {OutputModeline(QSize(1920, 1080), 60000, OutputModeline::Flag::Preferred)},
+               .edid = denseNotebookPanelEdid(),
+           }
+        << OutputModeline(QSize(1920, 1080), 60000ul, OutputModeline::Flag::Preferred) << 1.3 << true;
+
+    // 150.9 dpi: the formula alone gives 120 %
+    QTest::addRow("14.6\" full HD notebook")
+        << DeviceType::Laptop
+        << Test::OutputInfo{
+               .geometry = Rect(0, 0, 1920, 1080),
+               .internal = true,
+               .physicalSizeInMM = QSize(323, 182),
+               .modes = {OutputModeline(QSize(1920, 1080), 60000, OutputModeline::Flag::Preferred)},
+           }
+        << OutputModeline(QSize(1920, 1080), 60000ul, OutputModeline::Flag::Preferred) << 1.25 << true;
+
+    // 152 dpi and no lid switch: the formula alone gives 100 %
+    QTest::addRow("14.5\" full HD tablet")
+        << DeviceType::Handheld
+        << Test::OutputInfo{
+               .geometry = Rect(0, 0, 1920, 1080),
+               .internal = true,
+               .physicalSizeInMM = QSize(321, 181),
+               .modes = {OutputModeline(QSize(1920, 1080), 60000, OutputModeline::Flag::Preferred)},
+           }
+        << OutputModeline(QSize(1920, 1080), 60000ul, OutputModeline::Flag::Preferred) << 1.25 << true;
+
+    // 141 dpi: below the floor's density, as before
+    QTest::addRow("15.6\" full HD notebook")
+        << DeviceType::Laptop
+        << Test::OutputInfo{
+               .geometry = Rect(0, 0, 1920, 1080),
+               .internal = true,
+               .physicalSizeInMM = QSize(344, 193),
+               .modes = {OutputModeline(QSize(1920, 1080), 60000, OutputModeline::Flag::Preferred)},
+           }
+        << OutputModeline(QSize(1920, 1080), 60000ul, OutputModeline::Flag::Preferred) << 1.0 << true;
+
+    // the floor is for built-in panels: a monitor of the same density keeps the formula's result (157 %, held to 135 % by
+    // the 800 logical pixels a monitor keeps)
+    QTest::addRow("14.6\" full HD portable monitor")
+        << DeviceType::Desktop
+        << Test::OutputInfo{
+               .geometry = Rect(0, 0, 1920, 1080),
+               .internal = false,
+               .physicalSizeInMM = QSize(323, 182),
+               .modes = {OutputModeline(QSize(1920, 1080), 60000, OutputModeline::Flag::Preferred)},
+           }
+        << OutputModeline(QSize(1920, 1080), 60000ul, OutputModeline::Flag::Preferred) << 1.35 << true;
+
+    QTest::addRow("24\" full HD monitor")
+        << DeviceType::Desktop
+        << Test::OutputInfo{
+               .geometry = Rect(0, 0, 1920, 1080),
+               .internal = false,
+               .physicalSizeInMM = QSize(531, 299),
+               .modes = {OutputModeline(QSize(1920, 1080), 60000, OutputModeline::Flag::Preferred)},
+           }
+        << OutputModeline(QSize(1920, 1080), 60000ul, OutputModeline::Flag::Preferred) << 1.0 << true;
+
+    QTest::addRow("Legion Go S")
+        << DeviceType::Handheld
+        << Test::OutputInfo{
+               .geometry = Rect(0, 0, 1920, 1080),
+               .internal = true,
+               .physicalSizeInMM = QSize(172, 107),
+               .modes = {OutputModeline(QSize(1920, 1080), 60000, OutputModeline::Flag::Preferred)},
+           }
+        << OutputModeline(QSize(1920, 1080), 60000ul, OutputModeline::Flag::Preferred) << 1.5 << true;
 
     QTest::addRow("Pixel 3a")
         << DeviceType::Phone
@@ -1737,6 +1844,80 @@ void OutputChangesTest::testVirtualStereoRestore()
     auto fallback = disabled.queryConfig(outputs, false, AccelerometerOrientation::Undefined, false);
     QVERIFY(fallback);
     QCOMPARE(*fallback->first.constChangeSet(outputs[0])->currentMode, base);
+}
+
+void OutputChangesTest::testInterlacedRestore_data()
+{
+    using Flag = OutputModeline::Flag;
+    QTest::addColumn<OutputModeline::Flags>("layout");
+    QTest::addColumn<bool>("legacy");
+    for (const auto legacy : {false, true}) {
+        const QByteArray suffix = legacy ? "-legacy" : "-new";
+        QTest::newRow(("2d" + suffix).constData()) << OutputModeline::Flags(Flag::Preferred) << legacy;
+        QTest::newRow(("frame-packing" + suffix).constData()) << OutputModeline::Flags(Flag::Stereo3DFramePacking) << legacy;
+        QTest::newRow(("virtual" + suffix).constData()) << (Flag::VirtualStereo | Flag::Stereo3DAnaglyphModern) << legacy;
+    }
+}
+
+void OutputChangesTest::testInterlacedRestore()
+{
+    using Flag = OutputModeline::Flag;
+    QFETCH(OutputModeline::Flags, layout);
+    QFETCH(bool, legacy);
+    const OutputModeline base(QSize(1920, 1080), 60000, Flag::Preferred | Flag::Interlaced);
+    const OutputModeline hdmi(base.size(), base.refreshRate(), Flag::Stereo3DFramePacking | Flag::Interlaced);
+    const OutputModeline selected(base.size(), base.refreshRate(), layout | Flag::Interlaced);
+    const auto backend = qobject_cast<VirtualBackend *>(kwinApp()->outputBackend());
+    backend->setVirtualOutputs({VirtualBackend::OutputInfo{
+        .size = base.size(),
+        .modes = {base, hdmi},
+        .edidIdentifierOverride = QByteArrayLiteral("InterlacedRestore"),
+    }});
+    const auto outputs = backend->outputs();
+    auto store = workspace()->outputConfigureStore();
+    store->clear();
+    QVERIFY(store->queryConfig(outputs, false, AccelerometerOrientation::Undefined, false));
+    OutputConfiguration choice;
+    choice.changeSet(outputs[0])->desiredMode = selected;
+    choice.changeSet(outputs[0])->anaglyph = true;
+    outputs[0]->applyChanges(choice);
+    store->storeConfig(outputs, false);
+
+    if (legacy) {
+        QFile file(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/kwinoutputconfig.json"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        auto document = QJsonDocument::fromJson(file.readAll());
+        file.close();
+        auto sections = document.array();
+        for (qsizetype i = 0; i < sections.size(); ++i) {
+            auto section = sections[i].toObject();
+            if (section["name"] != "outputs") {
+                continue;
+            }
+            auto entries = section["data"].toArray();
+            for (qsizetype j = 0; j < entries.size(); ++j) {
+                auto entry = entries[j].toObject();
+                auto mode = entry["mode"].toObject();
+                mode.remove("interlaced");
+                mode["flags"] = mode["flags"].toInt() & ~int(Flag::Interlaced);
+                entry["mode"] = mode;
+                entries[j] = entry;
+            }
+            section["data"] = entries;
+            sections[i] = section;
+        }
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QVERIFY(file.write(QJsonDocument(sections).toJson()) > 0);
+    }
+    // Saving while the output is disconnected must not discard legacy scan information.
+    {
+        OutputConfigurationStore disconnected;
+    }
+    OutputConfigurationStore reloaded;
+    const auto restored = reloaded.queryConfig(outputs, false, AccelerometerOrientation::Undefined, false);
+    QVERIFY(restored);
+    QCOMPARE(*restored->first.constChangeSet(outputs[0])->currentMode, selected);
+    QCOMPARE(*restored->first.constChangeSet(outputs[0])->desiredMode, selected);
 }
 
 void OutputChangesTest::testColorPowerTradeoffDefault()
@@ -2537,6 +2718,79 @@ void OutputChangesTest::testMirroring()
     QCOMPARE(external->deviceOffset(), deviceOffset);
 
     input()->removeInputDevice(&lidSwitch);
+}
+
+void OutputChangesTest::testMirroringStereoComposition_data()
+{
+    QTest::addColumn<int>("targetLayout");
+    QTest::addColumn<bool>("phone");
+    QTest::addColumn<bool>("stereo");
+
+    QTest::newRow("plain replica") << 0 << false << false;
+    QTest::newRow("3D replica") << int(OutputModeline::Flag::Stereo3DSideBySideFull) << false << true;
+    QTest::newRow("anaglyph replica") << int(OutputModeline::Flag::Stereo3DAnaglyphModern | OutputModeline::Flag::VirtualStereo) << false << true;
+    QTest::newRow("native phone replica") << 0 << true << true;
+}
+
+void OutputChangesTest::testMirroringStereoComposition()
+{
+    QFETCH(int, targetLayout);
+    QFETCH(bool, phone);
+    QFETCH(bool, stereo);
+
+    const QSize size(1920, 1080);
+    const OutputModeline plain(size, 60000, OutputModeline::Flag::Preferred);
+    const OutputModeline targetMode(size, 60000, OutputModeline::Flags::fromInt(targetLayout));
+    Test::setOutputConfig({
+        Test::OutputInfo{.geometry = Rect(QPoint(), size), .modes = {plain}},
+        Test::OutputInfo{.geometry = Rect(QPoint(1920, 0), size), .modes = {plain, targetMode}},
+    });
+    auto backend = kwinApp()->outputBackend();
+    BackendOutput *source = backend->outputs().front();
+    BackendOutput *target = backend->outputs().back();
+    if (phone) {
+        target = backend->createVirtualOutput(VirtualOutputProperties{
+            .name = QStringLiteral("replica-phone"),
+            .description = QStringLiteral("Native split-eye replica"),
+            .pixelSize = QSize(3840, 1080),
+            .splitEye = true,
+            .networked = true,
+        });
+        QVERIFY(target);
+    }
+    const auto removePhone = qScopeGuard([&] {
+        if (phone) {
+            backend->removeVirtualOutput(target);
+        }
+    });
+    if (!phone && targetLayout) {
+        OutputConfiguration config;
+        config.changeSet(target)->currentMode = targetMode;
+        QCOMPARE(workspace()->applyOutputConfiguration(config), OutputConfigurationError::None);
+    }
+    LogicalOutput *logicalSource = workspace()->findOutput(source);
+    QVERIFY(logicalSource);
+    QVERIFY(!logicalSource->hasStereoEyes());
+    QVERIFY(!source->hasStereoEyes());
+    QCOMPARE(target->hasStereoEyes(), stereo);
+
+    {
+        OutputConfiguration config;
+        config.changeSet(target)->replicationSource = source->uuid();
+        QCOMPARE(workspace()->applyOutputConfiguration(config), OutputConfigurationError::None);
+    }
+    QCOMPARE(workspace()->findOutput(target), logicalSource);
+    QCOMPARE(logicalSource->hasStereoEyes(), stereo);
+    QVERIFY(!source->hasStereoEyes());
+    QCOMPARE(source->currentMode()->flags(), plain.flags());
+
+    {
+        OutputConfiguration config;
+        config.changeSet(target)->replicationSource = QString();
+        QCOMPARE(workspace()->applyOutputConfiguration(config), OutputConfigurationError::None);
+    }
+    QVERIFY(!logicalSource->hasStereoEyes());
+    QCOMPARE(workspace()->findOutput(target)->hasStereoEyes(), stereo);
 }
 
 #define COMPARE_RANGE(expression, value, uncertainty) \

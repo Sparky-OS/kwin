@@ -154,6 +154,15 @@ static uint32_t kwinCapabilitiesToOutputDeviceCapabilities(BackendOutput::Capabi
     if (caps & BackendOutput::Capability::StereoSwapEyes) {
         ret |= QtWaylandServer::kde_output_device_v2::capability_stereo_swap_eyes;
     }
+    if (caps & BackendOutput::Capability::SideBySideFullTiming) {
+        ret |= QtWaylandServer::kde_output_device_v2::capability_side_by_side_full_timing;
+    }
+    if (caps & BackendOutput::Capability::StereoDepth) {
+        ret |= QtWaylandServer::kde_output_device_v2::capability_stereo_depth;
+    }
+    if (caps & BackendOutput::Capability::StereoGlasses) {
+        ret |= QtWaylandServer::kde_output_device_v2::capability_stereo_glasses;
+    }
     if (caps & BackendOutput::Capability::VirtualStereo) {
         ret |= QtWaylandServer::kde_output_device_v2::capability_virtual_stereo;
     }
@@ -229,6 +238,9 @@ public:
     void sendStereoPair(Resource *resource);
     void sendStereoSwapEyes(Resource *resource);
     void sendIzed3dOptions(Resource *resource);
+    void sendSideBySideFullTiming(Resource *resource);
+    void sendStereoDepth(Resource *resource);
+    void sendStereoGlasses(Resource *resource);
     void sendAbmLevel(Resource *resource);
 
     OutputDeviceV2Interface *q;
@@ -423,6 +435,9 @@ OutputDeviceV2Interface::OutputDeviceV2Interface(BackendOutput *handle)
     connect(handle, &BackendOutput::stereoPairChanged, this, &OutputDeviceV2Interface::updateStereoPair);
     connect(handle, &BackendOutput::stereoSwapEyesChanged, this, &OutputDeviceV2Interface::updateStereoSwapEyes);
     connect(handle, &BackendOutput::ized3dOptionsChanged, this, &OutputDeviceV2Interface::updateIzed3dOptions);
+    connect(handle, &BackendOutput::sideBySideFullTimingChanged, this, &OutputDeviceV2Interface::updateSideBySideFullTiming);
+    connect(handle, &BackendOutput::stereoDepthChanged, this, &OutputDeviceV2Interface::updateStereoDepth);
+    connect(handle, &BackendOutput::stereoGlassesChanged, this, &OutputDeviceV2Interface::updateStereoGlasses);
     connect(handle, &BackendOutput::abmLevelChanged, this, &OutputDeviceV2Interface::updateAbmLevel);
 
     // Delay the done event to batch property updates.
@@ -524,6 +539,9 @@ void OutputDeviceV2InterfacePrivate::kde_output_device_v2_bind_resource(Resource
     sendStereoPair(resource);
     sendStereoSwapEyes(resource);
     sendIzed3dOptions(resource);
+    sendSideBySideFullTiming(resource);
+    sendStereoDepth(resource);
+    sendStereoGlasses(resource);
     if (!m_uuid.isEmpty()) {
         sendDone(resource);
     }
@@ -551,10 +569,11 @@ void OutputDeviceV2InterfacePrivate::sendCurrentMode(Resource *outputResource)
     const auto handle = current->handle().lock();
     if (outputResource->version() < 24 && (handle->flags() & OutputModeline::Flag::VirtualStereo)) {
         using Flag = OutputModeline::Flag;
-        const auto basicFlags = Flag::Preferred | Flag::Generated | Flag::Custom | Flag::ReducedBlanking;
+        const auto basicFlags = Flag::Preferred | Flag::Generated | Flag::Custom | Flag::ReducedBlanking | Flag::Interlaced;
         for (const auto &mode : m_modes) {
             const auto candidate = mode->handle().lock();
-            if (!(candidate->flags() & ~basicFlags) && candidate->size() == handle->size() && candidate->refreshRate() == handle->refreshRate()) {
+            if (!(candidate->flags() & ~basicFlags) && candidate->size() == handle->size() && candidate->refreshRate() == handle->refreshRate()
+                && candidate->flags().testFlag(Flag::Interlaced) == handle->flags().testFlag(Flag::Interlaced)) {
                 current = mode.get();
                 break;
             }
@@ -1326,6 +1345,54 @@ void OutputDeviceV2Interface::updateIzed3dOptions()
     scheduleDone();
 }
 
+void OutputDeviceV2InterfacePrivate::sendSideBySideFullTiming(Resource *resource)
+{
+    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_SIDE_BY_SIDE_FULL_TIMING_SINCE_VERSION) {
+        send_side_by_side_full_timing(resource->handle, uint32_t(m_handle->sideBySideFullTiming()));
+    }
+}
+
+void OutputDeviceV2Interface::updateSideBySideFullTiming()
+{
+    const auto resources = d->resourceMap();
+    for (const auto &resource : resources) {
+        d->sendSideBySideFullTiming(resource);
+    }
+    scheduleDone();
+}
+
+void OutputDeviceV2InterfacePrivate::sendStereoDepth(Resource *resource)
+{
+    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_STEREO_DEPTH_SINCE_VERSION) {
+        send_stereo_depth(resource->handle, uint32_t(m_handle->stereoDepthSource()), m_handle->stereoViewingDistance());
+    }
+}
+
+void OutputDeviceV2Interface::updateStereoDepth()
+{
+    const auto resources = d->resourceMap();
+    for (const auto &resource : resources) {
+        d->sendStereoDepth(resource);
+    }
+    scheduleDone();
+}
+
+void OutputDeviceV2InterfacePrivate::sendStereoGlasses(Resource *resource)
+{
+    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_STEREO_GLASSES_SINCE_VERSION) {
+        send_stereo_glasses(resource->handle, m_handle->stereoGlasses());
+    }
+}
+
+void OutputDeviceV2Interface::updateStereoGlasses()
+{
+    const auto resources = d->resourceMap();
+    for (const auto &resource : resources) {
+        d->sendStereoGlasses(resource);
+    }
+    scheduleDone();
+}
+
 void OutputDeviceV2InterfacePrivate::sendStereoSwapEyes(Resource *resource)
 {
     if (resource->version() >= KDE_OUTPUT_DEVICE_V2_STEREO_SWAP_EYES_SINCE_VERSION) {
@@ -1465,6 +1532,9 @@ void OutputDeviceModeV2InterfacePrivate::bindResource(Resource *resource)
     }
     if (resource->version() >= KDE_OUTPUT_DEVICE_MODE_V2_FLAGS_CUSTOM) {
         uint32_t flags = 0;
+        if (resource->version() >= 31 && (m_flags & OutputModeline::Flag::Interlaced)) {
+            flags |= 0x2000000;
+        }
         if (m_flags & OutputModeline::Flag::Custom) {
             flags |= KDE_OUTPUT_DEVICE_MODE_V2_FLAGS_CUSTOM;
         }
@@ -1472,8 +1542,9 @@ void OutputDeviceModeV2InterfacePrivate::bindResource(Resource *resource)
             flags |= KDE_OUTPUT_DEVICE_MODE_V2_FLAGS_REDUCED_BLANKING;
         }
         // the mode's HDMI 3D structure: kde_output_device_mode_v2.flags stereo_side_by_side_half,
-        // stereo_top_and_bottom, stereo_frame_packing and stereo_side_by_side_full
-        // (plasma-wayland-protocols, stereo3d branch)
+        // stereo_top_and_bottom, stereo_frame_packing, stereo_side_by_side_full and, since
+        // version 28, stereo_field_alternative, stereo_line_alternative, stereo_l_depth and
+        // stereo_l_depth_graphics (plasma-wayland-protocols, stereo3d branch)
         if (m_flags & OutputModeline::Flag::Stereo3DSideBySideHalf) {
             flags |= 0x4;
         }
@@ -1519,6 +1590,27 @@ void OutputDeviceModeV2InterfacePrivate::bindResource(Resource *resource)
         if (m_flags & OutputModeline::Flag::Stereo3DSequentialRightFirst) {
             flags |= 0x80000;
         }
+        if (resource->version() >= KDE_OUTPUT_DEVICE_MODE_V2_FLAGS_STEREO_FIELD_ALTERNATIVE_SINCE_VERSION) {
+            if (m_flags & OutputModeline::Flag::Stereo3DFieldAlternative) {
+                flags |= KDE_OUTPUT_DEVICE_MODE_V2_FLAGS_STEREO_FIELD_ALTERNATIVE;
+            }
+            if (m_flags & OutputModeline::Flag::Stereo3DLineAlternative) {
+                flags |= KDE_OUTPUT_DEVICE_MODE_V2_FLAGS_STEREO_LINE_ALTERNATIVE;
+            }
+            if (m_flags & OutputModeline::Flag::Stereo3DLDepth) {
+                flags |= KDE_OUTPUT_DEVICE_MODE_V2_FLAGS_STEREO_L_DEPTH;
+            }
+            if (m_flags & OutputModeline::Flag::Stereo3DLDepthGraphics) {
+                flags |= KDE_OUTPUT_DEVICE_MODE_V2_FLAGS_STEREO_L_DEPTH_GRAPHICS;
+            }
+        }
+#ifdef KDE_OUTPUT_DEVICE_MODE_V2_FLAGS_STEREO_SEQUENTIAL_DISPLAYPORT_SINCE_VERSION
+        // DisplayPort's frame sequential stereo, since version 30; an older client sees no 3D flag on such a mode
+        if (resource->version() >= KDE_OUTPUT_DEVICE_MODE_V2_FLAGS_STEREO_SEQUENTIAL_DISPLAYPORT_SINCE_VERSION
+            && (m_flags & OutputModeline::Flag::Stereo3DSequentialDisplayPort)) {
+            flags |= KDE_OUTPUT_DEVICE_MODE_V2_FLAGS_STEREO_SEQUENTIAL_DISPLAYPORT;
+        }
+#endif
         send_flags(resource->handle, flags);
     }
 }

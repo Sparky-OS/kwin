@@ -260,22 +260,26 @@ void ScreencastingTest::testWindowWithPopupDynamic()
 void ScreencastingTest::testNativePanel_data()
 {
     QTest::addColumn<bool>("stereo");
+    QTest::addColumn<bool>("swapEyes");
     QTest::addColumn<bool>("dmaBuf");
     QTest::addColumn<QSize>("panelSize");
     QTest::addColumn<double>("scale");
     QTest::addColumn<int>("refresh");
-    QTest::newRow("mono-duplicated") << false << false << QSize(2400, 1080) << 1.0 << 59940;
-    QTest::newRow("declared-full-sbs") << true << false << QSize(2400, 1080) << 1.0 << 59940;
-    QTest::newRow("mono-dmabuf") << false << true << QSize(2400, 1080) << 1.0 << 59940;
-    QTest::newRow("declared-full-sbs-dmabuf") << true << true << QSize(2400, 1080) << 1.0 << 59940;
-    QTest::newRow("fractional-native") << true << false << QSize(2520, 1260) << 1.75 << 60000;
-    QTest::newRow("1440p-120hz") << true << false << QSize(2560, 1440) << 2.0 << 120000;
-    QTest::newRow("4k-native") << true << false << QSize(3840, 2160) << 2.0 << 60000;
+    QTest::newRow("mono-duplicated") << false << false << false << QSize(2400, 1080) << 1.0 << 59940;
+    QTest::newRow("declared-full-sbs") << true << false << false << QSize(2400, 1080) << 1.0 << 59940;
+    QTest::newRow("mono-dmabuf") << false << false << true << QSize(2400, 1080) << 1.0 << 59940;
+    QTest::newRow("declared-full-sbs-dmabuf") << true << false << true << QSize(2400, 1080) << 1.0 << 59940;
+    QTest::newRow("fractional-native") << true << false << false << QSize(2520, 1260) << 1.75 << 60000;
+    QTest::newRow("1440p-120hz") << true << false << false << QSize(2560, 1440) << 2.0 << 120000;
+    QTest::newRow("4k-native") << true << false << false << QSize(3840, 2160) << 2.0 << 60000;
+    QTest::newRow("swapped-full-sbs") << true << true << false << QSize(2400, 1080) << 1.0 << 59940;
+    QTest::newRow("swapped-full-sbs-dmabuf") << true << true << true << QSize(2400, 1080) << 1.0 << 59940;
 }
 
 void ScreencastingTest::testNativePanel()
 {
     QFETCH(bool, stereo);
+    QFETCH(bool, swapEyes);
     QFETCH(bool, dmaBuf);
     QFETCH(QSize, panelSize);
     QFETCH(double, scale);
@@ -283,6 +287,13 @@ void ScreencastingTest::testNativePanel()
     const QSize eyeSize(panelSize.width() / 2, panelSize.height());
     const QSize logicalSize(eyeSize.width() / scale, eyeSize.height() / scale);
     const auto outputCount = workspace()->outputs().size();
+    for (auto local : kwinApp()->outputBackend()->outputs()) {
+        QVERIFY(!local->isNetworked());
+    }
+    bool networkedAtAnnouncement = false;
+    const auto announcement = connect(kwinApp()->outputBackend(), &OutputBackend::outputAdded, this, [&](BackendOutput *output) {
+        networkedAtAnnouncement = output->isNetworked();
+    });
     auto stream = std::make_unique<Test::ScreencastingStreamV1>(nullptr);
     stream->init(Test::screencasting()->stream_virtual_output_with_properties(QStringLiteral("native-phone"), QStringLiteral("Native phone panel"),
         panelSize.width(), panelSize.height(), refresh, wl_fixed_from_double(1), 150, 68, 1, QtWayland::zkde_screencast_unstable_v1::pointer_hidden));
@@ -293,6 +304,9 @@ void ScreencastingTest::testNativePanel()
     QTRY_COMPARE(workspace()->outputs().size(), outputCount + 1);
     auto backendOutput = kwinApp()->outputBackend()->findOutput(QStringLiteral("Virtual-native-phone"));
     QVERIFY(backendOutput);
+    disconnect(announcement);
+    QVERIFY(networkedAtAnnouncement);
+    QVERIFY(backendOutput->isNetworked());
     auto output = workspace()->findOutput(backendOutput);
     QVERIFY(output);
     QCOMPARE(output->pixelSize(), eyeSize);
@@ -302,6 +316,7 @@ void ScreencastingTest::testNativePanel()
         OutputConfiguration configuration;
         configuration.source = OutputConfiguration::Source::User;
         configuration.changeSet(backendOutput)->scaleSetting = scale;
+        configuration.changeSet(backendOutput)->stereoSwapEyes = swapEyes;
         QCOMPARE(workspace()->applyOutputConfiguration(configuration), OutputConfigurationError::None);
     }
     QCOMPARE(backendOutput->modeSize(), panelSize);
@@ -320,6 +335,12 @@ void ScreencastingTest::testNativePanel()
     QVERIFY(fixtureDirectory.isValid());
     const auto fixturePath = fixtureDirectory.filePath(QStringLiteral("fixture.png"));
     QVERIFY((stereo ? expected : expected.copy(QRect(QPoint(), eyeSize))).save(fixturePath));
+    if (swapEyes) {
+        const QImage original = expected;
+        QPainter painter(&expected);
+        painter.drawImage(QPoint(), original.copy(QRect(QPoint(eyeSize.width(), 0), eyeSize)));
+        painter.drawImage(QPoint(eyeSize.width(), 0), original.copy(QRect(QPoint(), eyeSize)));
+    }
     QProcess producer;
     auto environment = QProcessEnvironment::systemEnvironment();
     environment.insert(QStringLiteral("WAYLAND_DISPLAY"), waylandServer()->socketName());
@@ -386,23 +407,26 @@ void ScreencastingTest::testNativePanel()
 void ScreencastingTest::testNativePanelMirror_data()
 {
     QTest::addColumn<bool>("stereo");
+    QTest::addColumn<bool>("swapEyes");
     QTest::addColumn<int>("viewMode");
     QTest::addColumn<double>("zoom");
     QTest::addColumn<double>("centerX");
     QTest::addColumn<QRectF>("expectedViewport");
     QTest::addColumn<QPointF>("pointer");
     QTest::addColumn<QPoint>("windowOffset");
-    QTest::newRow("mono-duplicated") << false << 0 << 1.0 << 0.5 << QRectF(0, 0, 1920, 1080) << QPointF(-1, -1) << QPoint();
-    QTest::newRow("declared-full-sbs") << true << 0 << 1.0 << 0.5 << QRectF(0, 0, 1920, 1080) << QPointF(-1, -1) << QPoint();
-    QTest::newRow("full-height-center") << true << 1 << 1.0 << 0.5 << QRectF(375, 0, 1170, 1080) << QPointF(-1, -1) << QPoint();
-    QTest::newRow("full-height-left") << true << 1 << 1.0 << 0.0 << QRectF(0, 0, 1170, 1080) << QPointF(-1, -1) << QPoint();
-    QTest::newRow("full-height-right") << true << 1 << 1.0 << 1.0 << QRectF(750, 0, 1170, 1080) << QPointF(-1, -1) << QPoint();
-    QTest::newRow("zoom-center") << true << 2 << 1.25 << 0.5 << QRectF(492, 108, 936, 864) << QPointF(-1, -1) << QPoint();
-    QTest::newRow("zoom-left") << true << 2 << 1.25 << 0.0 << QRectF(0, 108, 936, 864) << QPointF(-1, -1) << QPoint();
-    QTest::newRow("zoom-right") << true << 2 << 1.25 << 1.0 << QRectF(984, 108, 936, 864) << QPointF(-1, -1) << QPoint();
-    QTest::newRow("pointer-left") << true << 1 << 1.0 << 0.5 << QRectF(0, 0, 1170, 1080) << QPointF(1, 540) << QPoint();
-    QTest::newRow("pointer-right") << true << 1 << 1.0 << 0.5 << QRectF(750, 0, 1170, 1080) << QPointF(1918, 540) << QPoint();
-    QTest::newRow("center-active-fit") << true << 0 << 1.0 << 0.5 << QRectF(100, 50, 1920, 1080) << QPointF(-1, -1) << QPoint(100, 50);
+    QTest::newRow("mono-duplicated") << false << false << 0 << 1.0 << 0.5 << QRectF(0, 0, 1920, 1080) << QPointF(-1, -1) << QPoint();
+    QTest::newRow("declared-full-sbs") << true << false << 0 << 1.0 << 0.5 << QRectF(0, 0, 1920, 1080) << QPointF(-1, -1) << QPoint();
+    QTest::newRow("full-height-center") << true << false << 1 << 1.0 << 0.5 << QRectF(375, 0, 1170, 1080) << QPointF(-1, -1) << QPoint();
+    QTest::newRow("full-height-left") << true << false << 1 << 1.0 << 0.0 << QRectF(0, 0, 1170, 1080) << QPointF(-1, -1) << QPoint();
+    QTest::newRow("full-height-right") << true << false << 1 << 1.0 << 1.0 << QRectF(750, 0, 1170, 1080) << QPointF(-1, -1) << QPoint();
+    QTest::newRow("zoom-center") << true << false << 2 << 1.25 << 0.5 << QRectF(492, 108, 936, 864) << QPointF(-1, -1) << QPoint();
+    QTest::newRow("zoom-left") << true << false << 2 << 1.25 << 0.0 << QRectF(0, 108, 936, 864) << QPointF(-1, -1) << QPoint();
+    QTest::newRow("zoom-right") << true << false << 2 << 1.25 << 1.0 << QRectF(984, 108, 936, 864) << QPointF(-1, -1) << QPoint();
+    QTest::newRow("pointer-left") << true << false << 1 << 1.0 << 0.5 << QRectF(0, 0, 1170, 1080) << QPointF(1, 540) << QPoint();
+    QTest::newRow("pointer-right") << true << false << 1 << 1.0 << 0.5 << QRectF(750, 0, 1170, 1080) << QPointF(1918, 540) << QPoint();
+    QTest::newRow("center-active-fit") << true << false << 0 << 1.0 << 0.5 << QRectF(100, 50, 1920, 1080) << QPointF(-1, -1) << QPoint(100, 50);
+    QTest::newRow("swapped-full-sbs") << true << true << 0 << 1.0 << 0.5 << QRectF(0, 0, 1920, 1080) << QPointF(-1, -1) << QPoint();
+    QTest::newRow("swapped-cropped") << true << true << 1 << 1.0 << 0.5 << QRectF(375, 0, 1170, 1080) << QPointF(-1, -1) << QPoint();
 }
 
 
@@ -436,6 +460,7 @@ void ScreencastingTest::testNativePanelMirror()
     // a split-eye panel that replicates a 3D monitor shows each eye's view of the monitor,
     // scaled to fit the eye's viewport and centred, and keeps streaming across the change
     QFETCH(bool, stereo);
+    QFETCH(bool, swapEyes);
     QFETCH(int, viewMode);
     QFETCH(double, zoom);
     QFETCH(double, centerX);
@@ -447,7 +472,7 @@ void ScreencastingTest::testNativePanelMirror()
     const OutputModeline framePacking(sourceSize, 30000, OutputModeline::Flag::Stereo3DFramePacking);
     Test::setOutputConfig({Test::OutputInfo{
         .geometry = Rect(QPoint(), sourceSize),
-        .modes = {plainMode, framePacking},
+        .modes = {plainMode, framePacking, OutputModeline(QSize(1280, 720), 60000, OutputModeline::Flag::Stereo3DFramePacking)},
     }});
     const auto restoreOutputs = qScopeGuard([] {
         Test::setOutputConfig({
@@ -521,6 +546,7 @@ void ScreencastingTest::testNativePanelMirror()
         OutputConfiguration configuration;
         configuration.source = OutputConfiguration::Source::User;
         configuration.changeSet(panel)->replicationSource = source->backendOutput()->uuid();
+        configuration.changeSet(panel)->stereoSwapEyes = swapEyes;
         const int configuredMode = qEnvironmentVariableIsSet("KWIN_PHONE_VIEW_NEGATIVE") ? 0 : viewMode;
         configuration.changeSet(panel)->headsetView = HeadsetView{HeadsetView::Mode(configuredMode), zoom, QPointF(centerX, 0.5), pointer.x() >= 0, !windowOffset.isNull()};
         QCOMPARE(workspace()->applyOutputConfiguration(configuration), OutputConfigurationError::None);
@@ -572,7 +598,7 @@ void ScreencastingTest::testNativePanelMirror()
     const QRect picture = viewMode == 0 ? QRect(0, 211, 1170, 658) : QRect(0, 0, 1170, 1080);
     const double viewScale = 1170.0 / expectedViewport.width();
     const QRectF croppedBlock = QRectF(block.translated(windowOffset)).intersected(expectedViewport);
-    const QRect whiteBlock(QPoint(std::ceil((croppedBlock.left() - expectedViewport.left()) * viewScale), picture.y() + std::ceil((croppedBlock.top() - expectedViewport.top()) * viewScale)),
+    QRect whiteBlock(QPoint(std::ceil((croppedBlock.left() - expectedViewport.left()) * viewScale), picture.y() + std::ceil((croppedBlock.top() - expectedViewport.top()) * viewScale)),
                            QPoint(std::ceil((croppedBlock.right() - expectedViewport.left()) * viewScale) - 1, picture.y() + std::ceil((croppedBlock.bottom() - expectedViewport.top()) * viewScale) - 1));
     const auto checkMirror = [&](const QString &when) {
         for (int eye = 0; eye < 2; ++eye) {
@@ -581,12 +607,12 @@ void ScreencastingTest::testNativePanelMirror()
                 return !isBlack(c);
             });
             QVERIFY2(within(content, picture.translated(eyeArea.topLeft()), 1), qPrintable(QStringLiteral("%1 eye %2 picture %3").arg(when).arg(eye).arg(describe(content))));
-            const auto viewColour = eye == 0 || !stereo ? isRed : isBlue;
+            const auto viewColour = (eye == 0) != swapEyes || !stereo ? isRed : isBlue;
             const QRect view = boundsOf(*image, eyeArea, viewColour);
             QVERIFY2(within(view, picture.translated(eyeArea.topLeft()), 1), qPrintable(QStringLiteral("%1 eye %2 view %3").arg(when).arg(eye).arg(describe(view))));
             const QRect white = boundsOf(*image, eyeArea, isWhite);
             QVERIFY2(within(white, whiteBlock.translated(eyeArea.topLeft()), 1), qPrintable(QStringLiteral("%1 eye %2 block %3").arg(when).arg(eye).arg(describe(white))));
-            const auto otherColour = eye == 0 || !stereo ? isBlue : isRed;
+            const auto otherColour = (eye == 0) != swapEyes || !stereo ? isBlue : isRed;
             QCOMPARE(boundsOf(*image, eyeArea, otherColour), QRect());
             qInfo() << when << "eye" << eye << "picture" << describe(content) << "view" << describe(view) << "block" << describe(white)
                     << "predicted picture" << describe(picture.translated(eyeArea.topLeft())) << "block" << describe(whiteBlock.translated(eyeArea.topLeft()));
@@ -602,6 +628,77 @@ void ScreencastingTest::testNativePanelMirror()
     if (!proofDirectory.isEmpty()) {
         QVERIFY(QDir().mkpath(proofDirectory));
         QVERIFY(image->save(proofDirectory + (stereo ? QStringLiteral("/mirror-stereo.png") : QStringLiteral("/mirror-mono.png"))));
+    }
+
+    if (qEnvironmentVariableIsSet("PHONE_MODE_CYCLE")) {
+        QVERIFY(stereo && viewMode == 0 && windowOffset.isNull());
+        QVERIFY(image->save(proofDirectory + QStringLiteral("/mode-1080-before.png")));
+        const bool changePanel = qEnvironmentVariable("PHONE_MODE_CYCLE") == QStringLiteral("panel");
+        const QRect originalWhiteBlock = whiteBlock;
+        for (const QSize size : {QSize(1280, 720), changePanel ? panelSize : QSize(1920, 1080)}) {
+            OutputConfiguration configuration;
+            configuration.source = OutputConfiguration::Source::User;
+            auto changedOutput = changePanel ? panel : source->backendOutput();
+            if (changePanel && size.height() == 720) {
+                const CustomModeDefinition mode{size, 60000, OutputModeline::Flag::Stereo3DFramePacking};
+                configuration.changeSet(panel)->customModes = QList<CustomModeDefinition>{mode};
+                configuration.changeSet(panel)->currentMode = OutputModeline::custom(mode);
+            } else {
+                configuration.changeSet(changedOutput)->currentMode = OutputModeline(size,
+                    changePanel || size.height() == 720 ? 60000 : 30000,
+                    changePanel ? OutputModeline::Flag::Stereo3DSideBySideHalf : OutputModeline::Flag::Stereo3DFramePacking);
+            }
+            QCOMPARE(workspace()->applyOutputConfiguration(configuration), OutputConfigurationError::None);
+            QCOMPARE(changedOutput->modeSize(), size);
+            if (!changePanel) {
+                QCOMPARE(source->geometry().size(), size);
+            }
+            // The fixture follows the source's logical geometry, as a fullscreen client does.
+            // Keep the same PipeWire stream and the original packed image throughout.
+            producer.terminate();
+            QVERIFY(producer.waitForFinished(5000));
+            // A new marker position makes stale pre-change frames fail the assertion.
+            QImage nextFixture = fixture;
+            const int markerShift = size.height() == 720 ? 128 : 0;
+            {
+                QPainter painter(&nextFixture);
+                for (int eye = 0; eye < 2; ++eye) {
+                    const QPoint origin(eye * sourceSize.width(), 0);
+                    painter.fillRect(block.translated(origin), eye == 0 ? Qt::red : Qt::blue);
+                    painter.fillRect(block.translated(origin + QPoint(markerShift, 0)), Qt::white);
+                }
+            }
+            if (qEnvironmentVariableIsSet("PHONE_MODE_STALE_CONTROL")) nextFixture = fixture;
+            QVERIFY(nextFixture.save(fixturePath));
+            whiteBlock = originalWhiteBlock.translated(markerShift * 1170 / 1920, 0);
+            producer.setArguments({fixturePath, QString::number(source->geometry().width()), QString::number(source->geometry().height()), QStringLiteral("stereo")});
+            producer.start();
+            window = Test::waitForWaylandWindowShown();
+            QVERIFY(window);
+            window->move(source->geometry().topLeft());
+            image.reset();
+            QTRY_VERIFY_WITH_TIMEOUT(image.has_value(), 10000);
+            QTest::qWait(500);
+            const QString name = QStringLiteral("mode-%1-after").arg(size.height());
+            QVERIFY(image->save(proofDirectory + QLatin1Char('/') + name + QStringLiteral(".png")));
+            qInfo() << name << "source" << source->geometry() << "panelMode" << panel->modeSize()
+                    << "viewSize" << panel->viewSize() << "scale" << panel->scale()
+                    << "offset" << panel->deviceOffset() << "stream" << image->size();
+            if (!changePanel || size == panelSize) {
+                QCOMPARE(image->size(), panelSize);
+                checkMirror(name);
+            } else {
+                QCOMPARE(image->size(), QSize(2560, 720));
+                const QRect expectedBlock(683, 324, 85, 72);
+                for (int eye = 0; eye < 2; ++eye) {
+                    const QRect eyeArea(eye * 1280, 0, 1280, 720);
+                    QVERIFY(within(boundsOf(*image, eyeArea, eye == 0 ? isRed : isBlue), eyeArea, 1));
+                    QCOMPARE(boundsOf(*image, eyeArea, eye == 0 ? isBlue : isRed), QRect());
+                    QVERIFY(within(boundsOf(*image, eyeArea, isWhite), expectedBlock.translated(eye * 1280, 0), 1));
+                }
+            }
+        }
+        return;
     }
 
     // the phone reconnects: the panel comes back replicating, as it was left, and streams the same picture
@@ -660,8 +757,9 @@ void ScreencastingTest::testNativePanelRefresh()
     const auto restoreIdleLock = qScopeGuard([] { ScreenLocker::KSldApp::self()->uninhibit(); });
     const QSize sourceSize(1920, 1080);
     const OutputModeline framePacking(sourceSize, 30000, OutputModeline::Flag::Stereo3DFramePacking);
-    Test::setOutputConfig({Test::OutputInfo{.geometry = Rect(QPoint(), sourceSize), .modes = {framePacking}}});
+    Test::setOutputConfig({Test::OutputInfo{.geometry = Rect(QPoint(), sourceSize), .modes = {framePacking, OutputModeline(QSize(1280, 720), 60000, OutputModeline::Flag::Stereo3DFramePacking)}}});
     LogicalOutput *source = workspace()->outputs().front();
+    BackendOutput *const sourceBackend = source->backendOutput();
     QVERIFY(source->hasStereoEyes());
     auto environment = QProcessEnvironment::systemEnvironment();
     environment.insert(QStringLiteral("WAYLAND_DISPLAY"), waylandServer()->socketName());
@@ -714,7 +812,7 @@ void ScreencastingTest::testNativePanelRefresh()
     };
     QTest::qWait(2500);
     connectPhone();
-    BackendOutput *panel = nullptr;
+    QPointer<BackendOutput> panel;
     QTRY_VERIFY_WITH_TIMEOUT((panel = kwinApp()->outputBackend()->findOutput(QStringLiteral("Virtual-refresh-phone"))), 30000);
     window->move(workspace()->findOutput(panel)->geometry().topLeft());
     QFile steps(directory + QStringLiteral("/steps.log"));
@@ -728,8 +826,10 @@ void ScreencastingTest::testNativePanelRefresh()
     const auto mirror = [&](bool enabled) {
         window->move(source->geometry().topLeft());
         OutputConfiguration configuration;
-        configuration.changeSet(panel)->replicationSource = enabled ? source->backendOutput()->uuid() : QString();
+        configuration.changeSet(panel)->replicationSource = enabled ? sourceBackend->uuid() : QString();
         QCOMPARE(workspace()->applyOutputConfiguration(configuration), OutputConfigurationError::None);
+        source = workspace()->findOutput(sourceBackend);
+        QVERIFY(source);
         QCOMPARE(workspace()->findOutput(panel) == source, enabled);
         if (!enabled) {
             window->move(workspace()->findOutput(panel)->geometry().topLeft());
@@ -758,6 +858,45 @@ void ScreencastingTest::testNativePanelRefresh()
         note("private-rig-unlock");
     }
     QTest::qWait(15000);
+    if (qEnvironmentVariableIsSet("PHONE_MODE_CYCLE") && !qEnvironmentVariableIsSet("PHONE_LINK_FORMAT")) {
+        note("mode-1080-before");
+        QTest::qWait(5000);
+        const bool changePanel = qEnvironmentVariable("PHONE_MODE_CYCLE") == QStringLiteral("panel");
+        for (const QSize size : {QSize(1280, 720), changePanel ? QSize(2340, 1080) : QSize(1920, 1080)}) {
+            OutputConfiguration configuration;
+            configuration.source = OutputConfiguration::Source::User;
+            QVERIFY(panel);
+            auto changedOutput = changePanel ? panel.data() : sourceBackend;
+            if (changePanel && size.height() == 720) {
+                const CustomModeDefinition mode{size, 60000, OutputModeline::Flag::Stereo3DFramePacking};
+                configuration.changeSet(panel)->customModes = QList<CustomModeDefinition>{mode};
+                configuration.changeSet(panel)->currentMode = OutputModeline::custom(mode);
+            } else {
+                configuration.changeSet(changedOutput)->currentMode = OutputModeline(size,
+                    changePanel || size.height() == 720 ? 60000 : 30000,
+                    changePanel ? OutputModeline::Flag::Stereo3DSideBySideHalf : OutputModeline::Flag::Stereo3DFramePacking);
+            }
+            QCOMPARE(workspace()->applyOutputConfiguration(configuration), OutputConfigurationError::None);
+            source = workspace()->findOutput(sourceBackend);
+            QVERIFY(source);
+            QCOMPARE(changedOutput->modeSize(), size);
+            if (!changePanel) {
+                QCOMPARE(source->geometry().size(), size);
+                QCOMPARE(panel->modeSize(), QSize(2340, 1080));
+                QCOMPARE(panel->scale(), 1170.0 / size.width());
+                QCOMPARE(panel->deviceOffset(), QPoint(0, 211));
+            }
+            producer.terminate();
+            QVERIFY(producer.waitForFinished(5000));
+            producer.start(QCoreApplication::applicationDirPath() + QStringLiteral("/capturefixture"),
+                           {directory + QStringLiteral("/chart.png"), QString::number(source->geometry().width()), QString::number(source->geometry().height()), QStringLiteral("stereo")});
+            window = Test::waitForWaylandWindowShown();
+            QVERIFY(window);
+            window->move(source->geometry().topLeft());
+            note(size.height() == 720 ? "mode-720-after" : "mode-1080-after");
+            QTest::qWait(5000);
+        }
+    }
     mirror(false);
     QTest::qWait(5000);
     mirror(true);

@@ -72,6 +72,16 @@ target_link_libraries(testMockDrmFrameSequential LibDrmTest Qt::Test)
 add_test(NAME kwin-testMockDrmFrameSequential COMMAND testMockDrmFrameSequential)
 ecm_mark_as_test(testMockDrmFrameSequential)
 
+add_executable(testMockDrmDisplayPortSequential mockDisplayPortSequentialTest.cpp)
+target_link_libraries(testMockDrmDisplayPortSequential LibDrmTest Qt::Test)
+add_test(NAME kwin-testMockDrmDisplayPortSequential COMMAND testMockDrmDisplayPortSequential)
+ecm_mark_as_test(testMockDrmDisplayPortSequential)
+
+add_executable(testDrmCommitThread drmCommitThreadTest.cpp)
+target_link_libraries(testDrmCommitThread LibDrmTest Qt::Test)
+add_test(NAME kwin-testDrmCommitThread COMMAND testDrmCommitThread)
+ecm_mark_as_test(testDrmCommitThread)
+
 add_executable(testVirtualStereo virtualStereoTest.cpp)
 target_link_libraries(testVirtualStereo LibDrmTest Qt::Test)
 add_test(NAME kwin-testVirtualStereo COMMAND testVirtualStereo)
@@ -86,6 +96,21 @@ add_executable(testMockDrmStereoPair mockStereoPairTest.cpp)
 target_link_libraries(testMockDrmStereoPair LibDrmTest Qt::Test)
 add_test(NAME kwin-testMockDrmStereoPair COMMAND testMockDrmStereoPair)
 ecm_mark_as_test(testMockDrmStereoPair)
+
+add_executable(testMockDrmDepthStructures mockDepthStructuresTest.cpp)
+target_link_libraries(testMockDrmDepthStructures LibDrmTest Qt::Test)
+add_test(NAME kwin-testMockDrmDepthStructures COMMAND testMockDrmDepthStructures)
+ecm_mark_as_test(testMockDrmDepthStructures)
+
+add_executable(testMockDrmGlasses mockGlassesTest.cpp)
+target_link_libraries(testMockDrmGlasses LibDrmTest Qt::Test)
+add_test(NAME kwin-testMockDrmGlasses COMMAND testMockDrmGlasses)
+ecm_mark_as_test(testMockDrmGlasses)
+
+add_executable(testMockDrmEyeOrder mockEyeOrderTest.cpp)
+target_link_libraries(testMockDrmEyeOrder LibDrmTest Qt::Test)
+add_test(NAME kwin-testMockDrmEyeOrder COMMAND testMockDrmEyeOrder)
+ecm_mark_as_test(testMockDrmEyeOrder)
 
 add_executable(testFrameSequential frameSequentialTest.cpp)
 target_link_libraries(testFrameSequential LibDrmTest Qt::Test)

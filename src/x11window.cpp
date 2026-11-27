@@ -24,6 +24,7 @@
 #include "killprompt.h"
 #include "netinfo.h"
 #include "placement.h"
+#include "scene/stereodepth.h"
 #include "scene/windowitem.h"
 #include "shadow.h"
 #include "utils/envvar.h"
@@ -32,6 +33,7 @@
 #include "wayland/xwaylandshell_v1.h"
 #include "wayland_server.h"
 #include "workspace.h"
+#include "x11stereochildren.h"
 #include <KDecoration3/DecoratedWindow>
 #include <KDecoration3/Decoration>
 // KDE
@@ -190,6 +192,10 @@ void X11Window::releaseWindow(bool on_shutdown)
 {
     destroyWindowManagementInterface();
 
+    if (m_stereoChildren) {
+        m_stereoChildren->release();
+    }
+
     markAsDeleted();
     Q_EMIT closed();
 
@@ -327,11 +333,25 @@ bool X11Window::track(xcb_window_t w)
     info = new NETWinInfo(kwinApp()->x11Connection(), w, kwinApp()->x11RootWindow(),
                           NET::WMWindowType,
                           NET::WM2Opacity | NET::WM2WindowRole | NET::WM2WindowClass | NET::WM2OpaqueRegion);
+    readTransient();
     setOpacity(info->opacityF());
     readPid(pidCookie);
     getResourceClass();
     getWmClientLeader();
     getWmClientMachine();
+    // A menu, tooltip or the like that the program mapped itself (override-redirect) keeps the invisible border of an
+    // output that shows 3D (ORDER 418). The program placed it, so KWin moves it, once, as it is tracked.
+    if (m_output && (isDropdownMenu() || isPopupMenu() || isComboBox() || isTooltip() || isNotification()
+                     || isCriticalNotification() || isOnScreenDisplay() || isAppletPopup())) {
+        const RectF kept = StereoDepth::keepPopupInside(m_frameGeometry, m_output->geometryF(), m_output);
+        if (kept != m_frameGeometry) {
+            Xcb::moveWindow(w, Xcb::toXNative(kept.topLeft()));
+            m_frameGeometry = kept;
+            m_bufferGeometry = kept;
+            m_clientGeometry = kept;
+            checkOutput();
+        }
+    }
     if (Xcb::Extensions::self()->isShapeAvailable()) {
         xcb_shape_select_input(kwinApp()->x11Connection(), w, true);
     }
@@ -339,6 +359,7 @@ bool X11Window::track(xcb_window_t w)
     getWmOpaqueRegion();
     getSkipCloseAnimation();
     updateShadow();
+    setupStereoChildren();
     setupItem();
     setReadyForPainting();
 
@@ -379,6 +400,8 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
     auto colorSchemeCookie = fetchPreferredColorScheme();
     auto stereoContentCookie = fetchStereoContent();
     auto stereoContentClassCookie = fetchStereoContentClass();
+    auto stereoContentVersionCookie = fetchStereoContentVersion();
+    auto stereoContentOneViewSizeCookie = fetchStereoContentOneViewSize();
     auto transientCookie = fetchTransient();
     auto activitiesCookie = fetchActivities();
     auto applicationMenuServiceNameCookie = fetchApplicationMenuServiceName();
@@ -403,8 +426,11 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
     getWmClientMachine();
     getSyncCounter();
     setCaption(readName());
+    readStereoContentVersion(stereoContentVersionCookie);
+    readStereoContentOneViewSize(stereoContentOneViewSizeCookie);
     readStereoContent(stereoContentCookie);
     readStereoContentClass(stereoContentClassCookie);
+    setupStereoChildren();
 
     setupWindowRules();
     connect(this, &X11Window::windowClassChanged, this, &X11Window::evaluateWindowRules);
@@ -2375,6 +2401,30 @@ void X11Window::readTransientProperty(Xcb::TransientFor &transientFor)
 void X11Window::readTransient()
 {
     if (isUnmanaged()) {
+        // Override-redirect popups still describe their owner to compositors.
+        // Keep this separate from managed-window grouping and placement.
+        disconnect(m_unmanagedTransientClosed);
+        const auto id = fetchTransient().getTransientFor().value_or(XCB_WINDOW_NONE);
+        X11Window *parent = workspace()->findClient(id);
+        if (!parent) {
+            parent = workspace()->findUnmanaged(id);
+        }
+        const Window *ancestor = parent;
+        for (int remaining = 32; ancestor; --remaining) {
+            if (ancestor == this || remaining == 0) {
+                parent = nullptr;
+                break;
+            }
+            ancestor = ancestor->transientFor();
+        }
+        m_transientForId = parent ? parent->window() : XCB_WINDOW_NONE;
+        setTransientFor(parent);
+        if (parent) {
+            m_unmanagedTransientClosed = connect(parent, &Window::closed, this, [this]() {
+                m_transientForId = XCB_WINDOW_NONE;
+                setTransientFor(nullptr);
+            });
+        }
         return;
     }
     Xcb::TransientFor transientFor = fetchTransient();
@@ -2642,6 +2692,9 @@ bool X11Window::hasTransientInternal(const X11Window *cl, bool indirect, QList<c
 
 QList<Window *> X11Window::mainWindows() const
 {
+    if (isUnmanaged()) {
+        return Window::mainWindows();
+    }
     if (!isTransient()) {
         return QList<Window *>();
     }
@@ -2857,7 +2910,7 @@ QSizeF X11Window::constrainClientSize(const QSizeF &size, SizeMode mode) const
     w = std::max(min_size.width(), w);
     h = std::max(min_size.height(), h);
 
-    if (!rules()->checkStrictGeometry(false)) {
+    if (!rules()->checkStrictGeometry(hasStereoOneViewSize())) {
         // Disobey increments and aspect by explicit rule.
         return QSizeF(w, h);
     }
@@ -3043,9 +3096,13 @@ void X11Window::getWmNormalHints()
         maximize(max_mode);
     }
     if (isManaged()) {
-        // update to match restrictions
-        QSizeF new_size = clientSizeToFrameSize(constrainClientSize(clientSize()));
-        if (new_size != size() && !isFullScreen()) {
+        // A one-view client may refresh its hints while painting an answer.
+        // Constrain that pending place, not the old destination held on screen.
+        const QSizeF hintedSize = m_stereoPlacePending
+            ? nextFrameRectToClientRect(m_stereoPlaceFrame).size() : clientSize();
+        const QSizeF hintedFrameSize = m_stereoPlacePending ? m_stereoPlaceFrame.size() : size();
+        QSizeF new_size = clientSizeToFrameSize(constrainClientSize(hintedSize));
+        if (new_size != hintedFrameSize && !isFullScreen()) {
             RectF origClientGeometry = m_clientGeometry;
             moveResize(resizeWithChecks(moveResizeGeometry(), new_size));
             if ((!isSpecialWindow() || isToolbar()) && !isFullScreen()) {
@@ -3069,14 +3126,14 @@ void X11Window::getWmNormalHints()
 QSizeF X11Window::minSize() const
 {
     const QSizeF size = Xcb::fromXNative(m_geometryHints.minSize());
-    const QSizeF scale = programSizeScale();
+    const QSizeF scale = hasStereoOneViewSize() ? QSizeF(1, 1) : programSizeScale();
     return rules()->checkMinSize(QSizeF(size.width() / scale.width(), size.height() / scale.height()));
 }
 
 QSizeF X11Window::maxSize() const
 {
     const QSizeF size = Xcb::fromXNative(m_geometryHints.maxSize());
-    const QSizeF scale = programSizeScale();
+    const QSizeF scale = hasStereoOneViewSize() ? QSizeF(1, 1) : programSizeScale();
     return rules()->checkMaxSize(QSizeF(size.width() / scale.width(), size.height() / scale.height()));
 }
 
@@ -3100,8 +3157,8 @@ void X11Window::sendSyntheticConfigureNotify()
     u.event.x = m_client.x();
     u.event.y = m_client.y();
     // in the program's own units: one view for a program that declares stereo itself
-    u.event.width = std::round(m_client.width() * m_programSizeScale.width() / m_stereoClientScale.width());
-    u.event.height = std::round(m_client.height() * m_programSizeScale.height() / m_stereoClientScale.height());
+    u.event.width = std::round(m_client.width() * m_programSizeScale.width() / m_stereoWindowScale.width());
+    u.event.height = std::round(m_client.height() * m_programSizeScale.height() / m_stereoWindowScale.height());
     u.event.border_width = 0;
     u.event.above_sibling = XCB_WINDOW_NONE;
     u.event.override_redirect = 0;
@@ -3111,7 +3168,7 @@ void X11Window::sendSyntheticConfigureNotify()
 
 void X11Window::sendSyntheticConfigureNotifyIfNeeded()
 {
-    if (m_stereoClientScale != m_programSizeScale) {
+    if (m_stereoWindowScale != m_programSizeScale) {
         sendSyntheticConfigureNotify();
     }
 }
@@ -3136,11 +3193,43 @@ QSizeF X11Window::stereoClientScale() const
     }
 }
 
+// The X11 window against its place on screen: it holds both views of a full-resolution stereo
+// window, unless the program declares version 4 of the declaration, keeps its X11 window one
+// eye wide and presents a buffer twice as wide, holding both eyes. A program that declares the
+// size one view is shown at has its views at their own resolution (stereoViewScale()).
+QSizeF X11Window::stereoWindowScale() const
+{
+    const QSizeF view = stereoViewScale();
+    if (m_stereoContentVersion >= 4 && declaredStereoContent() == stereoContent()) {
+        return view;
+    }
+    const QSizeF layout = stereoClientScale();
+    return QSizeF(layout.width() * view.width(), layout.height() * view.height());
+}
+
 // The units of a program's own sizes against its place on screen: one view for a program
 // that declares stereo itself, the X11 window for one declared by a window rule.
 QSizeF X11Window::programSizeScale() const
 {
-    return declaredStereoContent() == stereoContent() ? QSizeF(1, 1) : stereoClientScale();
+    return declaredStereoContent() == stereoContent() ? stereoViewScale() : stereoClientScale();
+}
+
+// A program that declares stereo itself can declare the size one view is shown at, as a Wayland
+// surface's viewport destination: its X11 window keeps the program's own size, so its views keep
+// their own resolution, and its place on screen is one view at that size, which KWin resizes once.
+bool X11Window::hasStereoOneViewSize() const
+{
+    return !m_stereoOneViewSize.isEmpty() && !m_programSize.isEmpty() && stereoContent() != StereoContentNone
+        && declaredStereoContent() == stereoContent();
+}
+
+// One view of the program's own size against the size it is shown at.
+QSizeF X11Window::stereoViewScale() const
+{
+    if (!hasStereoOneViewSize()) {
+        return QSizeF(1, 1);
+    }
+    return QSizeF(m_programSize.width() / m_stereoOneViewSize.width(), m_programSize.height() / m_stereoOneViewSize.height());
 }
 
 // Input on a full-resolution stereo window goes to its left view: one view of the X11
@@ -3169,6 +3258,12 @@ void X11Window::handleStereoContentChanged()
     if (!m_managed) {
         return;
     }
+    if (!hasStereoOneViewSize()) {
+        cancelStereoOneViewPlace();
+    }
+    const bool wasApplying = m_applyingStereoPlace;
+    m_applyingStereoPlace = true;
+    const auto restoreApplying = qScopeGuard([this, wasApplying]() { m_applyingStereoPlace = wasApplying; });
     // the program's own size stays: a program declaring stereo itself keeps its place on
     // screen and its X11 window changes, a window rule keeps the X11 window and its place on
     // screen changes; a fullscreen or maximized window keeps its place
@@ -3185,6 +3280,9 @@ void X11Window::handleStereoContentChanged()
 void X11Window::handleCommitted()
 {
     if (surface()->isMapped()) {
+        if (m_stereoPlaceAcked && (!m_syncRequest.pending || !m_syncRequest.enabled)) {
+            applyStereoOneViewPlace();
+        }
         if (m_syncRequest.acked) {
             finishSync();
         }
@@ -3194,7 +3292,7 @@ void X11Window::handleCommitted()
 void X11Window::setAllowCommits(bool allow)
 {
     static bool disabled = qEnvironmentVariableIntValue("KWIN_NO_XWAYLAND_ALLOW_COMMITS") == 1;
-    if (disabled) {
+    if (disabled || (allow && m_stereoPlacePending && !m_stereoPlaceAcked)) {
         return;
     }
 
@@ -3297,8 +3395,10 @@ void X11Window::configureRequest(int value_mask, qreal rx, qreal ry, qreal rw, q
     if (value_mask & XCB_CONFIG_WINDOW_HEIGHT) {
         m_programSize.setHeight(rh);
     }
-    rw /= m_programSizeScale.width();
-    rh /= m_programSizeScale.height();
+    // a window that declares the size one view is shown at keeps that place for any size of its own
+    const QSizeF programScale = hasStereoOneViewSize() ? programSizeScale() : m_programSizeScale;
+    rw /= programScale.width();
+    rh /= programScale.height();
 
     // "maximized" is a user setting -> we do not allow the client to resize itself
     // away from this & against the users explicit wish
@@ -3609,13 +3709,19 @@ void X11Window::moveResizeInternal(const RectF &rect, MoveResizeMode mode)
 
     const RectF frameGeometry = Xcb::fromXNative(Xcb::toXNative(rect));
     const RectF clientGeometry = nextFrameRectToClientRect(frameGeometry);
+    if (m_managed && hasStereoOneViewSize() && !m_applyingStereoPlace
+        && (clientGeometry.size() != m_clientGeometry.size() || m_stereoPlacePending)) {
+        requestStereoOneViewPlace(frameGeometry);
+        return;
+    }
     const RectF bufferGeometry = nextFrameRectToBufferRect(frameGeometry);
     const qreal bufferScale = kwinApp()->xwaylandScale();
     const QSizeF stereoClientScale = this->stereoClientScale();
+    const QSizeF stereoWindowScale = this->stereoWindowScale();
     const QSizeF programSizeScale = this->programSizeScale();
 
     if (m_bufferGeometry == bufferGeometry && m_clientGeometry == clientGeometry && m_frameGeometry == frameGeometry && m_bufferScale == bufferScale
-        && m_stereoClientScale == stereoClientScale && m_programSizeScale == programSizeScale) {
+        && m_stereoClientScale == stereoClientScale && m_stereoWindowScale == stereoWindowScale && m_programSizeScale == programSizeScale) {
         return;
     }
 
@@ -3632,6 +3738,7 @@ void X11Window::moveResizeInternal(const RectF &rect, MoveResizeMode mode)
     m_bufferScale = bufferScale;
     const bool stereoScaleChanged = m_stereoClientScale != stereoClientScale;
     m_stereoClientScale = stereoClientScale;
+    m_stereoWindowScale = stereoWindowScale;
     m_programSizeScale = programSizeScale;
     m_output = workspace()->outputAt(frameGeometry.center());
 
@@ -3692,21 +3799,22 @@ void X11Window::configure(const Rect &nativeGeometry)
         }
     }
     if (m_stereoClientScale != QSizeF(1, 1)) {
-        if (isFullScreen() && !m_programSize.isEmpty()) {
+        if ((isFullScreen() || hasStereoOneViewSize()) && !m_programSize.isEmpty()) {
             // fullscreen keeps the program's own frame (its rendering stays at full size)
-            // and the output's 3D mode scales it, whatever its resolution
-            effectiveGeometry.setSize(Xcb::toXNative(QSizeF(m_programSize.width() * m_stereoClientScale.width() / m_programSizeScale.width(),
-                                                            m_programSize.height() * m_stereoClientScale.height() / m_programSizeScale.height())));
+            // and the output's 3D mode scales it, whatever its resolution; so does a window
+            // that declares the size one view is shown at, which KWin resizes to its place
+            effectiveGeometry.setSize(Xcb::toXNative(QSizeF(m_programSize.width() * m_stereoWindowScale.width() / m_programSizeScale.width(),
+                                                            m_programSize.height() * m_stereoWindowScale.height() / m_programSizeScale.height())));
         } else {
-            effectiveGeometry.setWidth(std::round(effectiveGeometry.width() * m_stereoClientScale.width()));
-            effectiveGeometry.setHeight(std::round(effectiveGeometry.height() * m_stereoClientScale.height()));
+            effectiveGeometry.setWidth(std::round(effectiveGeometry.width() * m_stereoWindowScale.width()));
+            effectiveGeometry.setHeight(std::round(effectiveGeometry.height() * m_stereoWindowScale.height()));
         }
     }
     const bool geometryChanged = m_client.size() != effectiveGeometry.size() || m_client.position() != effectiveGeometry.topLeft();
     if (m_client.size() != effectiveGeometry.size()) {
         m_client.setGeometry(effectiveGeometry);
         // tell a program that declares stereo itself its own size (ICCCM 4.2.3)
-        if (m_stereoClientScale != m_programSizeScale) {
+        if (m_stereoWindowScale != m_programSizeScale) {
             sendSyntheticConfigureNotify();
         }
     } else if (m_client.position() != effectiveGeometry.topLeft()) {
@@ -3716,7 +3824,7 @@ void X11Window::configure(const Rect &nativeGeometry)
         // resized to let the client know about the new position. See ICCCM 4.1.5.
         sendSyntheticConfigureNotify();
     }
-    if (!geometryChanged && m_stereoClientScale != m_programSizeScale) {
+    if (!geometryChanged && m_stereoWindowScale != m_programSizeScale) {
         sendSyntheticConfigureNotify();
     }
 }
@@ -4034,7 +4142,8 @@ void X11Window::doInteractiveResizeSync(const RectF &rect)
         return;
     }
 
-    if (!m_syncRequest.enabled) {
+    // the X11 window of a window that declares the size one view is shown at keeps its own size
+    if (!m_syncRequest.enabled || hasStereoOneViewSize()) {
         moveResize(rect);
     } else {
         setMoveResizeGeometry(moveResizeFrameGeometry);
@@ -4216,6 +4325,18 @@ void X11Window::getSkipCloseAnimation()
     readSkipCloseAnimation(property);
 }
 
+void X11Window::setupStereoChildren()
+{
+    m_stereoChildren = std::make_unique<X11StereoChildren>(this);
+    connect(m_stereoChildren.get(), &X11StereoChildren::changed, this, &X11Window::stereoChildrenChanged);
+    m_stereoChildren->update();
+}
+
+X11StereoChildren *X11Window::stereoChildren() const
+{
+    return m_stereoChildren.get();
+}
+
 Xcb::Property X11Window::fetchStereoContent() const
 {
     return Xcb::Property(false, window(), atoms->kde_net_wm_stereo_content, XCB_ATOM_CARDINAL, 0, 1);
@@ -4257,6 +4378,167 @@ void X11Window::getStereoContentClass()
 {
     auto property = fetchStereoContentClass();
     readStereoContentClass(property);
+}
+
+// _KDE_NET_WM_STEREO_DEPTH_LIMITS: CARDINAL/32, exactly two values, sunk and popped as
+// kde_stereo_depth_v1.depth_limits carries them: 24.8 fixed point (wl_fixed_t), pixels of a view
+// 1920 wide, for the output the window mainly sits on. It is on a window that declares stereo
+// content, and on every child window that holds stereo content: the 3D area of an ordinary window
+// gets what a declared top-level window gets.
+static void writeStereoDepthLimits(xcb_window_t window, bool declares, const uint32_t (&limits)[2], bool &written, uint32_t (&last)[2])
+{
+    xcb_connection_t *connection = kwinApp()->x11Connection();
+    if (!declares) {
+        if (written) {
+            written = false;
+            xcb_discard_reply(connection, xcb_delete_property_checked(connection, window, atoms->kde_net_wm_stereo_depth_limits).sequence);
+            xcb_flush(connection);
+        }
+        return;
+    }
+    if (written && limits[0] == last[0] && limits[1] == last[1]) {
+        return;
+    }
+    written = true;
+    last[0] = limits[0];
+    last[1] = limits[1];
+    xcb_change_property(connection, XCB_PROP_MODE_REPLACE, window,
+                        atoms->kde_net_wm_stereo_depth_limits, XCB_ATOM_CARDINAL, 32, 2, limits);
+    xcb_flush(connection);
+}
+
+void X11Window::updateStereoDepthLimits(qreal sunk, qreal popped)
+{
+    if (!m_managed || isDeleted()) {
+        return;
+    }
+    const auto fixed = [](qreal value) {
+        return uint32_t(int32_t(std::llround(value * 256)));
+    };
+    const uint32_t limits[2] = {fixed(sunk), fixed(popped)};
+    writeStereoDepthLimits(window(), declaredStereoContent() != StereoContentNone, limits, m_stereoDepthLimitsWritten, m_stereoDepthLimits);
+    if (m_stereoChildren) {
+        for (const auto &child : m_stereoChildren->children()) {
+            writeStereoDepthLimits(child->window, child->content != StereoContentNone, limits, child->depthLimitsWritten, child->depthLimits);
+        }
+    }
+}
+
+Xcb::Property X11Window::fetchStereoContentVersion() const
+{
+    return Xcb::Property(false, window(), atoms->kde_net_wm_stereo_content_version, XCB_ATOM_CARDINAL, 0, 1);
+}
+
+void X11Window::readStereoContentVersion(Xcb::Property &property)
+{
+    // _KDE_NET_WM_STEREO_CONTENT_VERSION: CARDINAL/32, the version of the declaration the
+    // program follows; absent means 3, so a program that packs both views itself keeps an X11
+    // window twice its size
+    m_stereoContentVersion = property.value<uint32_t>().value_or(0);
+}
+
+void X11Window::getStereoContentVersion()
+{
+    auto property = fetchStereoContentVersion();
+    readStereoContentVersion(property);
+    handleStereoContentChanged();
+}
+
+Xcb::Property X11Window::fetchStereoContentOneViewSize() const
+{
+    return Xcb::Property(false, window(), atoms->kde_net_wm_stereo_content_one_view_size, XCB_ATOM_CARDINAL, 0, 2);
+}
+
+void X11Window::readStereoContentOneViewSize(Xcb::Property &property)
+{
+    // _KDE_NET_WM_STEREO_CONTENT_ONE_VIEW_SIZE: CARDINAL/32, exactly two values, the width and the
+    // height one view is shown at, in display pixels. Absent, malformed, zero or beyond X11's
+    // coordinates means none: the views are shown at the program's own size.
+    const auto values = property.array<uint32_t>();
+    if (!values || values->size() != 2 || property.data()->bytes_after != 0
+        || (*values)[0] == 0 || (*values)[1] == 0 || (*values)[0] > 32767 || (*values)[1] > 32767) {
+        m_stereoOneViewSize = QSizeF();
+        return;
+    }
+    m_stereoOneViewSize = Xcb::fromXNative(QSize((*values)[0], (*values)[1]));
+}
+
+void X11Window::getStereoContentOneViewSize()
+{
+    auto property = fetchStereoContentOneViewSize();
+    const QSizeF oldSize = m_stereoOneViewSize;
+    readStereoContentOneViewSize(property);
+    if (m_stereoPlacePending && !m_stereoOneViewSize.isEmpty()) {
+        m_stereoOneViewSize = oldSize;
+        return; // the serial acknowledgement commits this answer
+    }
+    handleStereoContentChanged();
+}
+
+void X11Window::requestStereoOneViewPlace(const RectF &frame)
+{
+    RectF proposed = frame;
+    if (!isFullScreen()) {
+        proposed.setSize(clientSizeToFrameSize(constrainClientSize(nextFrameRectToClientRect(frame).size())));
+    }
+    if (m_stereoPlacePending && m_stereoPlaceFrame == proposed && !m_stereoPlaceAcked) {
+        return;
+    }
+    m_stereoPlaceFrame = proposed;
+    m_stereoPlacePending = true;
+    m_stereoPlaceAcked = false;
+    if (++m_stereoPlaceSerial == 0) {
+        ++m_stereoPlaceSerial;
+    }
+    const QSize size = Xcb::toXNative(nextFrameRectToClientRect(proposed).size());
+    const uint32_t request[] = {m_stereoPlaceSerial, uint32_t(std::clamp(size.width(), 1, 32767)),
+                               uint32_t(std::clamp(size.height(), 1, 32767))};
+    setAllowCommits(false);
+    xcb_change_property(kwinApp()->x11Connection(), XCB_PROP_MODE_REPLACE, window(),
+                        atoms->kde_net_wm_stereo_content_one_view_configure, XCB_ATOM_CARDINAL, 32, 3, request);
+    xcb_flush(kwinApp()->x11Connection());
+}
+
+void X11Window::commitStereoOneViewPlace(uint32_t serial)
+{
+    if (!m_stereoPlacePending || !serial || serial != m_stereoPlaceSerial || !hasStereoOneViewSize()) {
+        return;
+    }
+    auto property = fetchStereoContentOneViewSize();
+    const QSizeF oldSize = m_stereoOneViewSize;
+    readStereoContentOneViewSize(property);
+    m_stereoPlaceAnswer = m_stereoOneViewSize;
+    m_stereoOneViewSize = oldSize;
+    if (m_stereoPlaceAnswer.isEmpty()) {
+        return;
+    }
+    m_stereoPlaceAcked = true;
+    if (!m_syncRequest.pending || !m_syncRequest.enabled) {
+        setAllowCommits(true);
+    }
+}
+
+void X11Window::applyStereoOneViewPlace()
+{
+    m_stereoOneViewSize = m_stereoPlaceAnswer;
+    RectF frame = m_stereoPlaceFrame;
+    frame.setSize(clientSizeToFrameSize(m_stereoOneViewSize));
+    m_stereoPlacePending = false;
+    m_stereoPlaceAcked = false;
+    m_applyingStereoPlace = true;
+    moveResize(frame);
+    m_applyingStereoPlace = false;
+    xcb_delete_property(kwinApp()->x11Connection(), window(), atoms->kde_net_wm_stereo_content_one_view_configure);
+}
+
+void X11Window::cancelStereoOneViewPlace()
+{
+    m_stereoPlacePending = false;
+    m_stereoPlaceAcked = false;
+    xcb_delete_property(kwinApp()->x11Connection(), window(), atoms->kde_net_wm_stereo_content_one_view_configure);
+    if (!m_syncRequest.pending || !m_syncRequest.enabled) {
+        setAllowCommits(true);
+    }
 }
 
 //********************************************
