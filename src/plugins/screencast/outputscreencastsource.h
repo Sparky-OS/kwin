@@ -27,7 +27,7 @@ class OutputScreenCastSource : public ScreenCastSource
     Q_OBJECT
 
 public:
-    explicit OutputScreenCastSource(LogicalOutput *output, std::optional<pid_t> pidToHide);
+    explicit OutputScreenCastSource(LogicalOutput *output, std::optional<pid_t> pidToHide, bool stereo = false);
     explicit OutputScreenCastSource(BackendOutput *panel, std::optional<pid_t> pidToHide);
     ~OutputScreenCastSource() override;
 
@@ -50,6 +50,7 @@ public:
     RectF mapFromGlobal(const RectF &rect) const override;
 
 private:
+    Region renderView(GLFramebuffer *target, const Region &bufferRepair);
     Region renderStereo(GLFramebuffer *target);
     Region renderNetworkFormat(GLFramebuffer *target, OutputModeline::Flag layout);
     bool copyStereoEyes(const RenderTarget &target, GLFramebuffer *streamTarget);

@@ -7,6 +7,8 @@
 #pragma once
 
 #include <QObject>
+#include <functional>
+#include <memory>
 
 class QImage;
 
@@ -24,7 +26,10 @@ class ScreenCastSource : public QObject
     Q_OBJECT
 
 public:
-    explicit ScreenCastSource();
+    explicit ScreenCastSource(bool stereo = false);
+    ~ScreenCastSource() override;
+
+    bool isStereo() const;
 
     virtual uint refreshRate() const = 0;
     virtual quint32 drmFormat() const = 0;
@@ -43,6 +48,15 @@ public:
 
     virtual QPointF mapFromGlobal(const QPointF &point) const = 0;
     virtual RectF mapFromGlobal(const RectF &rect) const = 0;
+
+protected:
+    QSize packedSize(const QSize &eyeSize) const;
+    Region renderStereoPair(GLFramebuffer *target, const std::function<Region(GLFramebuffer *)> &renderEye);
+
+private:
+    const bool m_stereo;
+    std::unique_ptr<GLTexture> m_pairEyeTexture;
+    std::unique_ptr<GLFramebuffer> m_pairEyeFramebuffer;
 
 Q_SIGNALS:
     void frame();

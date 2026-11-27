@@ -17,11 +17,7 @@
 namespace KWin
 {
 
-#ifdef ZKDE_SCREENCAST_UNSTABLE_V1_STREAM_VIRTUAL_OUTPUT_WITH_PROPERTIES_SINCE_VERSION
-static constexpr int s_version = 7;
-#else
-static constexpr int s_version = 6;
-#endif
+static constexpr int s_version = 8;
 
 class ScreencastStreamV1InterfacePrivate : public QtWaylandServer::zkde_screencast_stream_unstable_v1
 {
@@ -48,6 +44,7 @@ public:
     }
 
     bool stopped = false;
+    bool forceMono = false;
     ScreencastStreamV1Interface *const q;
 };
 
@@ -88,6 +85,11 @@ ClientConnection *ScreencastStreamV1Interface::connection() const
     return ClientConnection::get(d->resource()->client());
 }
 
+bool ScreencastStreamV1Interface::forceMono() const
+{
+    return d->forceMono;
+}
+
 class ScreencastV1InterfacePrivate : public QtWaylandServer::zkde_screencast_unstable_v1
 {
 public:
@@ -104,14 +106,26 @@ public:
         return stream;
     }
 
+    ScreencastStreamV1Interface *createCaptureStream(Resource *resource, quint32 streamid, uint32_t &pointer) const
+    {
+        auto stream = createStream(resource, streamid);
+        if (resource->version() >= ZKDE_SCREENCAST_UNSTABLE_V1_POINTER_FORCE_MONO_SINCE_VERSION) {
+            stream->d->forceMono = pointer & pointer_force_mono;
+            pointer &= ~pointer_force_mono;
+        }
+        return stream;
+    }
+
     void zkde_screencast_unstable_v1_stream_output(Resource *resource, uint32_t streamid, struct ::wl_resource *output, uint32_t pointer) override
     {
-        Q_EMIT q->outputScreencastRequested(createStream(resource, streamid), OutputInterface::get(output), ScreencastV1Interface::CursorMode(pointer));
+        auto stream = createCaptureStream(resource, streamid, pointer);
+        Q_EMIT q->outputScreencastRequested(stream, OutputInterface::get(output), ScreencastV1Interface::CursorMode(pointer));
     }
 
     void zkde_screencast_unstable_v1_stream_window(Resource *resource, uint32_t streamid, const QString &uuid, uint32_t pointer) override
     {
-        Q_EMIT q->windowScreencastRequested(createStream(resource, streamid), uuid, ScreencastV1Interface::CursorMode(pointer));
+        auto stream = createCaptureStream(resource, streamid, pointer);
+        Q_EMIT q->windowScreencastRequested(stream, uuid, ScreencastV1Interface::CursorMode(pointer));
     }
     void zkde_screencast_unstable_v1_stream_virtual_output(Resource *resource,
                                                            uint32_t streamid,
@@ -176,7 +190,8 @@ public:
                                                    wl_fixed_t scale,
                                                    uint32_t pointer) override
     {
-        Q_EMIT q->regionScreencastRequested(createStream(resource, stream),
+        auto capture = createCaptureStream(resource, stream, pointer);
+        Q_EMIT q->regionScreencastRequested(capture,
                                             {x, y, int(width), int(height)},
                                             wl_fixed_to_double(scale),
                                             ScreencastV1Interface::CursorMode(pointer));

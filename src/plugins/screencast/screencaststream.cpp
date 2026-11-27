@@ -412,7 +412,11 @@ uint64_t ScreenCastStream::objectSerial() const
 bool ScreenCastStream::createStream()
 {
     const QByteArray objname = "kwin-screencast-" + objectName().toUtf8();
-    m_pwStream = pw_stream_new(m_pwCore->pwCore, objname, nullptr);
+    auto properties = pw_properties_new(nullptr, nullptr);
+    if (m_source->isStereo()) {
+        pw_properties_set(properties, "kwin.screencast.stereo-layout", "side-by-side-left-first");
+    }
+    m_pwStream = pw_stream_new(m_pwCore->pwCore, objname, properties);
 
     const auto supported = Compositor::self()->backend()->supportedFormats();
     auto itModifiers = supported.constFind(m_source->drmFormat());

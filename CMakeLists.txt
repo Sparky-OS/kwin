@@ -246,7 +246,7 @@ add_feature_info(StereoProtocolsInTree KWIN_STEREO_PROTOCOLS_IN_TREE "Stereo 3D 
 
 set(KWIN_SCREENCAST_PROTOCOLS_DIR ${PLASMA_WAYLAND_PROTOCOLS_DIR})
 file(READ ${PLASMA_WAYLAND_PROTOCOLS_DIR}/zkde-screencast-unstable-v1.xml _kwin_screencast_xml)
-if(NOT _kwin_screencast_xml MATCHES "stream_virtual_output_with_properties")
+if(NOT _kwin_screencast_xml MATCHES "force_mono")
     set(KWIN_SCREENCAST_PROTOCOLS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/protocols/stereo)
 endif()
 unset(_kwin_screencast_xml)

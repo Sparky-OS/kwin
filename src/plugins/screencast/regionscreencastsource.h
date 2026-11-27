@@ -22,7 +22,7 @@ class RegionScreenCastSource : public ScreenCastSource
     Q_OBJECT
 
 public:
-    explicit RegionScreenCastSource(const Rect &region, qreal scale, std::optional<pid_t> pidToHide);
+    explicit RegionScreenCastSource(const Rect &region, qreal scale, std::optional<pid_t> pidToHide, bool stereo = false);
     ~RegionScreenCastSource() override;
 
     quint32 drmFormat() const override;
@@ -45,6 +45,7 @@ public:
     RectF mapFromGlobal(const RectF &rect) const override;
 
 private:
+    Region renderView(GLFramebuffer *target, const Region &bufferRepair);
     const Rect m_region;
     const qreal m_scale;
     const std::optional<pid_t> m_pidToHide;

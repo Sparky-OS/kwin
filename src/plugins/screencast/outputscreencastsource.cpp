@@ -45,8 +45,8 @@
 namespace KWin
 {
 
-OutputScreenCastSource::OutputScreenCastSource(LogicalOutput *output, std::optional<pid_t> pidToHide)
-    : ScreenCastSource()
+OutputScreenCastSource::OutputScreenCastSource(LogicalOutput *output, std::optional<pid_t> pidToHide, bool stereo)
+    : ScreenCastSource(stereo)
     , m_output(output)
     , m_pidToHide(pidToHide)
 {
@@ -175,11 +175,11 @@ QPoint OutputScreenCastSource::renderOffset() const
 
 QSize OutputScreenCastSource::textureSize() const
 {
-    if (isSplitEyeCapture(backendOutput())) {
+    if (m_panel && isSplitEyeCapture(m_panel)) {
         const QSize eye = backendOutput()->viewSize();
         return QSize(eye.width() * 2, eye.height());
     }
-    return m_panel ? m_panel->pixelSize() : m_output->pixelSize();
+    return m_panel ? m_panel->pixelSize() : packedSize(m_output->pixelSize());
 }
 
 qreal OutputScreenCastSource::devicePixelRatio() const
@@ -209,12 +209,24 @@ Region OutputScreenCastSource::render(QImage *target, const Region &bufferRepair
 
 Region OutputScreenCastSource::render(GLFramebuffer *target, const Region &bufferRepair)
 {
-    if (isSplitEyeCapture(backendOutput())) {
+    if (m_panel && isSplitEyeCapture(m_panel)) {
         return renderStereo(target);
     }
-    if (const auto layout = networkFormat(backendOutput())) {
-        return renderNetworkFormat(target, *layout);
+    if (m_panel) {
+        if (const auto layout = networkFormat(m_panel)) {
+            return renderNetworkFormat(target, *layout);
+        }
     }
+    if (isStereo()) {
+        return renderStereoPair(target, [this](GLFramebuffer *eye) {
+            return renderView(eye, Rect(QPoint(), eye->size()));
+        });
+    }
+    return renderView(target, bufferRepair);
+}
+
+Region OutputScreenCastSource::renderView(GLFramebuffer *target, const Region &bufferRepair)
+{
     m_layer->setFramebuffer(target, bufferRepair & Rect(QPoint(), target->size()));
     if (!m_layer->preparePresentationTest()) {
         return Region{};
@@ -232,7 +244,7 @@ Region OutputScreenCastSource::render(GLFramebuffer *target, const Region &buffe
     if (!m_layer->endFrame(repaints, bufferDamage, nullptr)) {
         return Region{};
     }
-    return bufferDamage;
+    return isStereo() ? repaints : bufferDamage;
 }
 
 bool OutputScreenCastSource::copyStereoEyes(const RenderTarget &target, GLFramebuffer *streamTarget)

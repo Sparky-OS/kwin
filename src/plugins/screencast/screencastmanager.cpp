@@ -26,6 +26,8 @@
 
 #include <KLocalizedString>
 
+#include <algorithm>
+
 namespace KWin
 {
 
@@ -64,7 +66,8 @@ void ScreencastManager::streamWindow(ScreencastStreamV1Interface *waylandStream,
         return;
     }
 
-    auto stream = new ScreenCastStream(new WindowScreenCastSource(window), getPipewireConnection(), this);
+    const bool stereo = !waylandStream->forceMono() && window->output()->hasStereoEyes();
+    auto stream = new ScreenCastStream(new WindowScreenCastSource(window, stereo), getPipewireConnection(), this);
     stream->setObjectName(window->desktopFileName());
     stream->setCursorMode(mode);
 
@@ -155,7 +158,8 @@ void ScreencastManager::streamOutput(ScreencastStreamV1Interface *waylandStream,
         return;
     }
 
-    auto stream = new ScreenCastStream(new OutputScreenCastSource(streamOutput, getPid(waylandStream)), getPipewireConnection(), this);
+    const bool stereo = !waylandStream->forceMono() && streamOutput->hasStereoEyes();
+    auto stream = new ScreenCastStream(new OutputScreenCastSource(streamOutput, getPid(waylandStream), stereo), getPipewireConnection(), this);
     stream->setObjectName(streamOutput->name());
     stream->setCursorMode(mode);
 
@@ -197,7 +201,10 @@ void ScreencastManager::streamRegion(ScreencastStreamV1Interface *waylandStream,
         scale = devicePixelRatioForRegion(geometry);
     }
 
-    auto source = new RegionScreenCastSource(geometry, scale, getPid(waylandStream));
+    const bool stereo = !waylandStream->forceMono() && std::ranges::any_of(workspace()->outputs(), [&geometry](LogicalOutput *output) {
+        return output->hasStereoEyes() && output->geometry().intersects(geometry);
+    });
+    auto source = new RegionScreenCastSource(geometry, scale, getPid(waylandStream), stereo);
     auto stream = new ScreenCastStream(source, getPipewireConnection(), this);
     stream->setObjectName(rectToString(geometry));
     stream->setCursorMode(mode);

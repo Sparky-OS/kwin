@@ -39,6 +39,7 @@ public:
     void sendObjectSerial(quint64 objectSerial);
 
     ClientConnection *connection() const;
+    bool forceMono() const;
 
 Q_SIGNALS:
     void finished();
