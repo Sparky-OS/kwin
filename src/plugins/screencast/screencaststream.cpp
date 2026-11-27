@@ -783,6 +783,13 @@ spa_pod *ScreenCastStream::buildFormat(struct spa_pod_builder *b, enum spa_video
     spa_pod_builder_add(b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), 0);
     spa_pod_builder_add(b, SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), 0);
     spa_pod_builder_add(b, SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(resolution), 0);
+    if (m_source->isStereo()) {
+        spa_pod_builder_add(b,
+                            SPA_FORMAT_VIDEO_views, SPA_POD_Int(2),
+                            SPA_FORMAT_VIDEO_multiviewMode, SPA_POD_Id(SPA_VIDEO_MULTIVIEW_MODE_SIDE_BY_SIDE),
+                            SPA_FORMAT_VIDEO_multiviewFlags, SPA_POD_Id(SPA_VIDEO_MULTIVIEW_FLAGS_NONE),
+                            0);
+    }
     spa_pod_builder_add(b, SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(defaultFramerate), 0);
     spa_pod_builder_add(b, SPA_FORMAT_VIDEO_maxFramerate,
                         SPA_POD_CHOICE_RANGE_Fraction(
