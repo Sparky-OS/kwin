@@ -20,4 +20,11 @@ enum class StereoReplicaFailure {
 
 KWIN_EXPORT void setStereoReplicaProblem(BackendOutput *output, std::optional<StereoReplicaFailure> failure, bool capture = false);
 KWIN_EXPORT void setStereoReplicaConfigurationProblem(BackendOutput *output, std::optional<StereoReplicaFailure> failure, const QString &identity);
+
+/**
+ * Tells the person, through the edition's problems engine, that Xwayland stopped and the X11 @p programs on it were
+ * closed, at @p time (the person's own store, a notice; empty @p programs when none had a window). The notice stays
+ * until the person dismisses it; a later stop replaces it.
+ */
+KWIN_EXPORT void setXwaylandStoppedNotice(const QString &time, const QStringList &programs);
 }

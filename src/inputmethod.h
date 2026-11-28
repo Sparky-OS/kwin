@@ -22,6 +22,7 @@
 #include <KConfigWatcher>
 
 class QProcess;
+class QDBusServiceWatcher;
 
 namespace KWin
 {
@@ -94,8 +95,21 @@ public:
 
     RectF cursorRectangle() const;
 
+    /**
+     * The on-screen keyboard of another program, one that is not the input method (the keyboard of Fcitx 5 is one), says
+     * whether it is @p shown. While it is, the shown layer-shell window of process @p pid keeps the focused window clear of
+     * it as KWin's own input panel does: the window ends where the keyboard begins, and gets its place back when the
+     * keyboard says it is hidden, when its window closes or when @p owner, the D-Bus name that said so, leaves the bus.
+     */
+    Q_INVOKABLE void setOnScreenKeyboardShown(qint64 pid, bool shown, const QString &owner = QString());
+
 Q_SIGNALS:
     void panelChanged();
+    /**
+     * A text field asked for the on-screen keyboard (text-input's show_input_panel, also for a field that already has the
+     * focus, as a second touch on it does). A keyboard that is not the input method hears it on D-Bus.
+     */
+    void showRequested();
     void activeChanged(bool active);
     void modeChanged(VirtualKeyboardVisibility mode);
     void visibleChanged();
@@ -126,6 +140,8 @@ private Q_SLOTS:
     void handleTabletOnlyChanged(const KConfigGroup &group);
 
 private:
+    void requestShow();
+    void refreshOnScreenKeyboardWindow();
     void updateInputPanelState();
     void adoptInputMethodContext();
     void commitString(quint32 serial, const QString &text);
@@ -160,6 +176,10 @@ private:
     VirtualKeyboardVisibility m_virtualKeyboardVisibility = VirtualKeyboardVisibility::NonMouseInput;
     quint32 m_serial = 0;
     QPointer<InputPanelV1Window> m_panel;
+    qint64 m_onScreenKeyboardPid = 0;
+    QString m_onScreenKeyboardOwner;
+    QPointer<Window> m_onScreenKeyboardWindow;
+    QDBusServiceWatcher *m_onScreenKeyboardWatcher = nullptr;
     QPointer<Window> m_trackedWindow;
     QPointer<InputMethodGrabV1> m_keyboardGrab;
 

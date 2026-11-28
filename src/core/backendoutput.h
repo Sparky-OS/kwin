@@ -262,6 +262,14 @@ public:
 
     bool isPlaceholder() const;
     bool isNetworked() const;
+    /**
+     * A network screen that is not split into eyes: it offers the 3D formats and the eye swap of a monitor.
+     */
+    bool offersNetworkFormats() const;
+    /**
+     * The 2D modes of @p modes with the format twins a network screen offers for the given switches.
+     */
+    static QList<std::shared_ptr<OutputMode>> withNetworkFormatModes(const QList<std::shared_ptr<OutputMode>> &modes, bool anaglyph, bool otherStereoFormats);
     bool isNonDesktop() const;
     OutputTransform panelOrientation() const;
     bool wideColorGamut() const;

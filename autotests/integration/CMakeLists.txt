@@ -224,6 +224,7 @@ if (TARGET K::KPipeWire)
     integrationTest(NAME testScreencasting SRCS screencasting_test.cpp LIBS K::KPipeWire)
     add_dependencies(testScreencasting capturefixture captureconsumer)
 endif()
+integrationTest(NAME testThrowToMenu SRCS throw_to_menu_test.cpp LIBS KF6::I18n)
 
 if (KWIN_BUILD_ACTIVITIES)
     integrationTest(NAME testActivities SRCS activities_test.cpp LIBS XCB::ICCCM Plasma::Activities)

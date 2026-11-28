@@ -148,6 +148,15 @@ void VirtualOutput::applyChanges(const OutputConfiguration &config)
         next.modes = newModes;
     }
 
+    if (offersNetworkFormats()) {
+        // a network screen makes the format twins of its 2D mode from the person's switches, as a monitor does;
+        // a twin the switches no longer offer goes, and the screen is back in 2D
+        next.modes = withNetworkFormatModes(next.modes, next.anaglyph, next.otherStereoFormats);
+        if (next.currentMode && !next.modes.contains(next.currentMode)) {
+            next.currentMode = nullptr;
+        }
+    }
+
     next.desiredMode = props->desiredMode.value_or(m_state.desiredMode);
     if (props->currentMode) {
         next.currentMode = props->currentMode->match(next.modes);

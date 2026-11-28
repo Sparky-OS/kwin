@@ -11,4 +11,5 @@ integrationTest(NAME testFallApartStereo SRCS fallapart_stereo_test.cpp LIBS scr
 
 if(KWIN_BUILD_X11)
     integrationTest(NAME testTranslucency SRCS translucency_test.cpp LIBS XCB::ICCCM BUILTIN_EFFECTS)
+    integrationTest(NAME testTranslucencyXwayland SRCS translucency_xwayland_test.cpp LIBS XCB::ICCCM BUILTIN_EFFECTS)
 endif()

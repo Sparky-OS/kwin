@@ -168,6 +168,12 @@ public:
             return false;
         }
 
+        if (client == waylandServer()->inputMethodConnection()) {
+            return true;
+        } else if (inputmethodInterfaces.contains(interfaceName)) {
+            return false;
+        }
+
         if (!interfacesBlackList.contains(interfaceName)) {
             return true;
         }

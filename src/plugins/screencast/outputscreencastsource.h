@@ -7,6 +7,7 @@
 #pragma once
 
 #include "screencastsource.h"
+#include "core/output.h"
 
 #include <QPointer>
 
@@ -15,6 +16,7 @@ namespace KWin
 
 class BackendOutput;
 class FilteredSceneView;
+class GLShader;
 class ItemTreeView;
 class LogicalOutput;
 class RenderTarget;
@@ -49,6 +51,7 @@ public:
 
 private:
     Region renderStereo(GLFramebuffer *target);
+    Region renderNetworkFormat(GLFramebuffer *target, OutputModeline::Flag layout);
     bool copyStereoEyes(const RenderTarget &target, GLFramebuffer *streamTarget);
     BackendOutput *backendOutput() const;
     RectF captureViewport() const;
@@ -56,6 +59,7 @@ private:
     QPoint renderOffset() const;
     void updateView();
     void followPanel();
+    void repaintWhole();
 
     QPointer<LogicalOutput> m_output;
     QPointer<BackendOutput> m_panel;
@@ -65,6 +69,13 @@ private:
     std::unique_ptr<ItemTreeView> m_cursorView;
     std::unique_ptr<GLTexture> m_eyeTexture;
     std::unique_ptr<GLFramebuffer> m_eyeFramebuffer;
+    // the first eye of a network screen's anaglyph, kept while the second eye is drawn
+    std::unique_ptr<GLTexture> m_firstEyeTexture;
+    std::unique_ptr<GLFramebuffer> m_firstEyeFramebuffer;
+    std::unique_ptr<GLShader> m_anaglyphShader;
+    std::unique_ptr<GLShader> m_patternShader;
+    bool m_patternShaderFailed = false;
+    bool m_anaglyphShaderFailed = false;
     bool m_active = false;
     bool m_resumeOnRebind = false;
     bool m_renderCursor = false;

@@ -13,6 +13,7 @@
 #include "effect/effecthandler.h"
 #include "input.h"
 #include "inputpanelv1window.h"
+#include "layershellv1window.h"
 #include "keyboard_input.h"
 #include "utils/common.h"
 #include "virtualkeyboard_dbus.h"
@@ -43,6 +44,7 @@
 #include <KShell>
 
 #include <QDBusConnection>
+#include <QDBusServiceWatcher>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
 #include <QKeyEvent>
@@ -97,6 +99,14 @@ void InputMethod::init()
 #endif
 
     new VirtualKeyboardDBus(this);
+    m_onScreenKeyboardWatcher = new QDBusServiceWatcher(this);
+    m_onScreenKeyboardWatcher->setConnection(QDBusConnection::sessionBus());
+    m_onScreenKeyboardWatcher->setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
+    connect(m_onScreenKeyboardWatcher, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString &name) {
+        if (name == m_onScreenKeyboardOwner) {
+            setOnScreenKeyboardShown(m_onScreenKeyboardPid, false, name);
+        }
+    });
     qCDebug(KWIN_VIRTUALKEYBOARD) << "Registering the DBus interface";
 
     new TextInputManagerV2Interface(waylandServer()->display(), this);
@@ -106,7 +116,7 @@ void InputMethod::init()
     connect(waylandServer()->seat(), &SeatInterface::focusedTextInputSurfaceChanged, this, &InputMethod::handleFocusedSurfaceChanged);
 
     TextInputV2Interface *textInputV2 = waylandServer()->seat()->textInputV2();
-    connect(textInputV2, &TextInputV2Interface::requestShowInputPanel, this, &InputMethod::show);
+    connect(textInputV2, &TextInputV2Interface::requestShowInputPanel, this, &InputMethod::requestShow);
     connect(textInputV2, &TextInputV2Interface::requestHideInputPanel, this, &InputMethod::hide);
     connect(textInputV2, &TextInputV2Interface::surroundingTextChanged, this, &InputMethod::surroundingTextChanged);
     connect(textInputV2, &TextInputV2Interface::contentTypeChanged, this, &InputMethod::contentTypeChanged);
@@ -121,13 +131,13 @@ void InputMethod::init()
     connect(textInputV3, &TextInputV3Interface::enabledChanged, this, &InputMethod::textInputInterfaceV3EnabledChanged);
     connect(textInputV3, &TextInputV3Interface::enableRequested, this, &InputMethod::textInputInterfaceV3EnableRequested);
     connect(textInputV3, &TextInputV3Interface::cursorRectangleChanged, this, &InputMethod::cursorRectangleChanged);
-    connect(textInputV3, &TextInputV3Interface::requestShowInputPanel, this, &InputMethod::show);
+    connect(textInputV3, &TextInputV3Interface::requestShowInputPanel, this, &InputMethod::requestShow);
     connect(textInputV3, &TextInputV3Interface::requestHideInputPanel, this, &InputMethod::hide);
 
     connect(m_internalContext, &InternalInputMethodContext::surroundingTextChanged, this, &InputMethod::surroundingTextChanged);
     connect(m_internalContext, &InternalInputMethodContext::contentTypeChanged, this, &InputMethod::contentTypeChanged);
     connect(m_internalContext, &InternalInputMethodContext::enabledChanged, this, &InputMethod::refreshActive);
-    connect(m_internalContext, &InternalInputMethodContext::showInputPanelRequested, this, &InputMethod::show);
+    connect(m_internalContext, &InternalInputMethodContext::showInputPanelRequested, this, &InputMethod::requestShow);
     connect(m_internalContext, &InternalInputMethodContext::hideInputPanelRequested, this, &InputMethod::hide);
 
     connect(input()->keyboard()->xkb(), &Xkb::modifierStateChanged, this, [this]() {
@@ -161,6 +171,58 @@ void InputMethod::show()
             adoptInputMethodContext();
         }
     }
+}
+
+void InputMethod::requestShow()
+{
+    Q_EMIT showRequested();
+    show();
+}
+
+void InputMethod::setOnScreenKeyboardShown(qint64 pid, bool shown, const QString &owner)
+{
+    if (shown) {
+        m_onScreenKeyboardPid = pid;
+        m_onScreenKeyboardOwner = owner;
+        m_onScreenKeyboardWatcher->setWatchedServices(owner.isEmpty() ? QStringList() : QStringList{owner});
+        // the window may be mapped after the keyboard said it is shown
+        connect(workspace(), &Workspace::windowAdded, this, &InputMethod::refreshOnScreenKeyboardWindow, Qt::UniqueConnection);
+    } else if (pid == m_onScreenKeyboardPid) {
+        m_onScreenKeyboardPid = 0;
+        m_onScreenKeyboardOwner.clear();
+        m_onScreenKeyboardWatcher->setWatchedServices({});
+        disconnect(workspace(), &Workspace::windowAdded, this, &InputMethod::refreshOnScreenKeyboardWindow);
+    } else {
+        // another program's keyboard saying it is hidden does not hide this one
+        return;
+    }
+    refreshOnScreenKeyboardWindow();
+}
+
+void InputMethod::refreshOnScreenKeyboardWindow()
+{
+    Window *found = nullptr;
+    if (m_onScreenKeyboardPid) {
+        const auto windows = workspace()->windows();
+        for (Window *window : windows) {
+            if (qobject_cast<LayerShellV1Window *>(window) && window->pid() == m_onScreenKeyboardPid && !window->isDeleted() && window->isShown()) {
+                found = window;
+                break;
+            }
+        }
+    }
+    if (found != m_onScreenKeyboardWindow) {
+        if (m_onScreenKeyboardWindow) {
+            disconnect(m_onScreenKeyboardWindow, nullptr, this, nullptr);
+        }
+        m_onScreenKeyboardWindow = found;
+        if (found) {
+            connect(found, &Window::frameGeometryChanged, this, &InputMethod::updateInputPanelState);
+            connect(found, &Window::hiddenChanged, this, &InputMethod::refreshOnScreenKeyboardWindow);
+            connect(found, &Window::closed, this, &InputMethod::refreshOnScreenKeyboardWindow, Qt::QueuedConnection);
+        }
+    }
+    updateInputPanelState();
 }
 
 void InputMethod::hide()
@@ -819,11 +881,20 @@ void InputMethod::updateInputPanelState()
     }
 
     RectF overlap = RectF(0, 0, 0, 0);
+    const bool bottomKeyboard = m_panel && m_panel->mode() != InputPanelV1Window::Mode::Overlay && m_panel->isShown();
+    // another program's on-screen keyboard (one that is not the input method) is kept clear of as KWin's own panel is,
+    // while KWin's own panel is not shown at the bottom
+    RectF onScreenKeyboard;
+    if (!bottomKeyboard && m_onScreenKeyboardWindow && !m_onScreenKeyboardWindow->isDeleted() && m_onScreenKeyboardWindow->isShown()) {
+        onScreenKeyboard = m_onScreenKeyboardWindow->frameGeometry();
+    }
     if (m_trackedWindow) {
-        const bool bottomKeyboard = m_panel && m_panel->mode() != InputPanelV1Window::Mode::Overlay && m_panel->isShown();
-        m_trackedWindow->setVirtualKeyboardGeometry(bottomKeyboard ? m_panel->frameGeometry() : RectF());
+        m_trackedWindow->setVirtualKeyboardGeometry(bottomKeyboard ? m_panel->frameGeometry() : onScreenKeyboard);
 
-        if (m_panel && m_panel->mode() != InputPanelV1Window::Mode::Overlay) {
+        if (!onScreenKeyboard.isEmpty()) {
+            overlap = m_trackedWindow->frameGeometry() & onScreenKeyboard;
+            overlap.moveTo(m_trackedWindow->mapToLocal(overlap.topLeft()));
+        } else if (m_panel && m_panel->mode() != InputPanelV1Window::Mode::Overlay) {
             overlap = m_trackedWindow->frameGeometry() & m_panel->frameGeometry();
             overlap.moveTo(m_trackedWindow->mapToLocal(overlap.topLeft()));
         }
@@ -833,7 +904,7 @@ void InputMethod::updateInputPanelState()
     if (!t) {
         return;
     }
-    t->setInputPanelState(m_panel && m_panel->isShown(), overlap.toRect());
+    t->setInputPanelState((m_panel && m_panel->isShown()) || !onScreenKeyboard.isEmpty(), overlap.toRect());
 }
 
 void InputMethod::setInputMethodCommand(const QString &command)

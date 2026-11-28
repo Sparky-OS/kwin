@@ -143,12 +143,11 @@ var translucencyEffect = {
             if (translucencyEffect.settings.inactive === 100) {
                 return;
             }
-            translucencyEffect.inactive.animate(translucencyEffect.activeWindow);
+            // The newly active window first: should the previous one fail, the new one is still opaque and the next
+            // activation does not meet the previous one again.
+            var previous = translucencyEffect.activeWindow;
             translucencyEffect.activeWindow = window;
-            if (window === null) {
-                return;
-            }
-            if (window.translucencyInactiveAnimation !== undefined) {
+            if (window !== null && window.translucencyInactiveAnimation !== undefined) {
                 // start revert animation
                 animate({
                     window: window,
@@ -162,6 +161,7 @@ var translucencyEffect = {
                 cancel(window.translucencyInactiveAnimation);
                 window.translucencyInactiveAnimation = undefined;
             }
+            translucencyEffect.inactive.animate(previous);
         },
         animate: function (window) {
             var ids;
@@ -227,11 +227,18 @@ var translucencyEffect = {
             }
         });
     },
+    windowDeleted: function (window) {
+        // a window can be deleted with no activation after it (Xwayland gone): never keep it
+        if (translucencyEffect.activeWindow === window) {
+            translucencyEffect.activeWindow = null;
+        }
+    },
     init: function () {
         effect.configChanged.connect(translucencyEffect.loadConfig);
         effects.windowAdded.connect(translucencyEffect.manage);
         effects.windowAdded.connect(translucencyEffect.startAnimation);
         effects.windowClosed.connect(translucencyEffect.cancelAnimations);
+        effects.windowDeleted.connect(translucencyEffect.windowDeleted);
         effects.windowActivated.connect(translucencyEffect.inactive.activated);
         effects.desktopChanged.connect(translucencyEffect.updateAnimation);
 

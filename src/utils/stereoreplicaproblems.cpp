@@ -78,4 +78,33 @@ void setStereoReplicaConfigurationProblem(BackendOutput *output, std::optional<S
     reportProblem(output, failure, QStringLiteral("stereo-configuration-"), identity);
 }
 
+static const char xwaylandStoppedKey[] = "xwayland-stopped";
+
+void setXwaylandStoppedNotice(const QString &time, const QStringList &programs)
+{
+    static QLibrary library(QString::fromUtf8(KWIN_SPARKY_STEREO_PROBLEMS_LIBRARY));
+    library.setLoadHints(QLibrary::PreventUnloadHint);
+    using Keep = int (*)(int, const char *, const char *, const char *, const char *const *, int, const char *);
+    const auto keep = library.fileName().isEmpty() ? nullptr : reinterpret_cast<Keep>(library.resolve("ssp_keep"));
+    // An event, not a lasting failure: a notice in the person's own store, kept until the person dismisses it. The
+    // time is an argument, so a later stop replaces it and is told again even after this one was dismissed. The engine
+    // is not called at KWin's start: a call there moved which of Xwayland's death signals KWin read first.
+    static const char details[] = "{\"severity\":\"notice\"}";
+    const QByteArray when = time.toUtf8();
+    const QByteArray names = programs.isEmpty() ? QByteArrayLiteral("@LOCAL7") : programs.join(QStringLiteral(", ")).toUtf8();
+    int result;
+    if (keep) {
+        const char *args[] = {when.constData(), names.constData()};
+        result = keep(2, "kwin-wayland", xwaylandStoppedKey, "LOCAL6", args, 2, details);
+    } else {
+        result = QProcess::execute(QStringLiteral("/usr/bin/sparky-stereo-problems"),
+                                   {QStringLiteral("keep"), QStringLiteral("--person"), QStringLiteral("--quiet"), QStringLiteral("--details"),
+                                    QString::fromLatin1(details), QStringLiteral("kwin-wayland"), QString::fromLatin1(xwaylandStoppedKey),
+                                    QStringLiteral("LOCAL6"), time, QString::fromUtf8(names)});
+    }
+    if (result != 0) {
+        qCWarning(KWIN_CORE) << "Could not tell the person that Xwayland stopped and closed the X11 programs" << programs << result;
+    }
+}
+
 }

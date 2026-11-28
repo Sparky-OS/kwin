@@ -114,8 +114,10 @@ void ScreencastManager::streamVirtualPanel(ScreencastStreamV1Interface *stream, 
         return;
     }
     auto logical = workspace()->findOutput(output);
+    // a split-eye panel (a headset) has its eyes from the start; a network screen without split eyes may come back in
+    // the 3D format the person chose for that device, and then it has eyes too
     if (!logical || output->modeSize() != properties.pixelSize || output->refreshRate() != int(properties.refreshRate)
-        || output->hasStereoEyes() != properties.splitEye) {
+        || output->isSplitEyeDisplay() != properties.splitEye || (properties.splitEye && !output->hasStereoEyes())) {
         backend->removeVirtualOutput(output);
         stream->sendFailed(i18n("Virtual panel configuration could not be applied"));
         return;

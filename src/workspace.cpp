@@ -1059,7 +1059,10 @@ void Workspace::removeWindow(Window *window)
     }
     attention_chain.removeAll(window);
     if (window == m_activeWindow) {
-        m_activeWindow = nullptr;
+        // Nothing was activated in its place: the X11 windows go without activateNextWindow() when Xwayland goes away,
+        // and an X11 successor takes the focus only later. Say that no window is active, as for any other change, so
+        // that effects and scripts never keep a window that is gone.
+        setActiveWindow(nullptr);
     }
     if (m_windowKeysWindow == window) {
         setupWindowShortcutDone(false);

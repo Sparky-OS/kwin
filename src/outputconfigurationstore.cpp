@@ -35,16 +35,30 @@ static bool isStereo3D(OutputModeline::Flags flags)
     return flags & OutputModeline::AllStereo3D || flags.testFlag(OutputModeline::Flag::VirtualStereo);
 }
 
-// USB-C 3D glasses that take their 3D picture two eyes wide, by the EDID's manufacturer and product.
+// USB-C 3D glasses that take their 3D picture two eyes wide, by the EDID's manufacturer and product. Each entry is
+// the identity of a real EDID read from those glasses; the twin is taken only when the glasses announce a mode two
+// eyes wide under that identity, so in a 2D mode an entry only turns the output's glasses option on.
 // XREAL One Pro: the EDID read from an owner's glasses on 24 Oct 2026 (PnP ID MRG, product 0x4100, the same
 // in the 2D, half, full and Real 3D modes; autotests/integration/data/xreal-one-pro-*.bin). The One and the 1S
 // are not identified yet; the USB product identifiers (0x0435 to 0x043e) belong to the IMU, not to the display.
+// XREAL Air 2 Pro and VITURE Pro XR: published EDIDs of both modes, the same identity in 2D and in Full SBS, which
+// is one 3840x1080 at 60 Hz. The others: published 2D EDIDs, their Full SBS EDID not published yet. Every source
+// is in autotests/integration/data/usb-c-glasses-edids.txt.
 static const struct
 {
     const char *pnpId;
     uint16_t product;
 } s_stereoGlasses[] = {
     {"MRG", 0x4100}, // XREAL One Pro
+    {"MRG", 0x3135}, // XREAL Air 2 Pro
+    {"CVT", 0x3132}, // VITURE Pro XR (the EDID's name is "VITURE")
+    {"MRG", 0x3131}, // Nreal Light
+    {"MRG", 0x3132}, // XREAL Air (Nreal Air)
+    {"VIT", 0x0120}, // VITURE Beast
+    {"LBT", 0x4752}, // Rokid Air
+    {"LBT", 0x4753}, // Rokid Max
+    {"TCL", 0x03d4}, // TCL "SmartGlasses" (RayNeo Air series)
+    {"TCL", 0x03d5}, // TCL "SmartGlasses", 120 Hz
 };
 
 static bool isStereoGlasses(const Edid &edid)
@@ -521,7 +535,11 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
         });
 
         std::optional<OutputModeline> effectiveMode = output->initialVirtualMode();
-        if (!effectiveMode && state.mode && canRestoreVirtualMode(output, *state.mode, state.anaglyph.value_or(false), state.otherStereoFormats.value_or(false), state.customModes)) {
+        // a network screen arrives in 2D at the device's mode; the 3D format the person chose for that device
+        // comes back when it is a twin of that mode
+        if (output->offersNetworkFormats() && state.mode && canRestoreVirtualMode(output, *state.mode, state.anaglyph.value_or(false), state.otherStereoFormats.value_or(false), state.customModes)) {
+            effectiveMode = state.mode;
+        } else if (!effectiveMode && state.mode && canRestoreVirtualMode(output, *state.mode, state.anaglyph.value_or(false), state.otherStereoFormats.value_or(false), state.customModes)) {
             effectiveMode = state.mode;
         } else if (!effectiveMode && state.mode) {
             // Note that a custom mode can potentially have a matching object in the output->modes()
@@ -568,7 +586,7 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
 
         *ret.changeSet(output) = OutputChangeSet{
             .currentMode = effectiveMode,
-            .desiredMode = output->initialVirtualMode().has_value() ? output->initialVirtualMode() : state.mode,
+            .desiredMode = output->offersNetworkFormats() ? effectiveMode : (output->initialVirtualMode().has_value() ? output->initialVirtualMode() : state.mode),
             .enabled = output->initialVirtualMode() ? true : setupState.enabled,
             .pos = setupState.position,
             .scale = state.scaleSetting,
@@ -618,7 +636,7 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
             .autoBrightnessCurve = state.autoBrightnessCurve,
             .abmLevel = state.abmLevel,
             .anaglyph = state.anaglyph,
-            .otherStereoFormats = output->initialVirtualMode() ? output->isSplitEyeDisplay() : (glassesTwinChosen ? std::optional<bool>(true) : state.otherStereoFormats),
+            .otherStereoFormats = output->initialVirtualMode() && !output->offersNetworkFormats() ? output->isSplitEyeDisplay() : (glassesTwinChosen ? std::optional<bool>(true) : state.otherStereoFormats),
             .stereoGlasses = stereoGlasses,
             .headsetView = state.headsetView,
         };
@@ -726,7 +744,9 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
         existingData.mode = restoreScanType(output, existingData.mode, existingData.modeScanTypeKnown, existingData.anaglyph.value_or(false), existingData.otherStereoFormats.value_or(false), existingData.customModes);
 
         std::optional<OutputModeline> modeline = output->initialVirtualMode();
-        if (!modeline && existingData.mode && canRestoreVirtualMode(output, *existingData.mode, existingData.anaglyph.value_or(false), existingData.otherStereoFormats.value_or(false), existingData.customModes)) {
+        if (output->offersNetworkFormats() && existingData.mode && canRestoreVirtualMode(output, *existingData.mode, existingData.anaglyph.value_or(false), existingData.otherStereoFormats.value_or(false), existingData.customModes)) {
+            modeline = existingData.mode;
+        } else if (!modeline && existingData.mode && canRestoreVirtualMode(output, *existingData.mode, existingData.anaglyph.value_or(false), existingData.otherStereoFormats.value_or(false), existingData.customModes)) {
             modeline = existingData.mode;
         } else if (!modeline && existingData.mode) {
             // Note that a custom mode can potentially have a matching object in the output->modes()
@@ -817,7 +837,7 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
             .autoBrightnessCurve = existingData.autoBrightnessCurve,
             .abmLevel = existingData.abmLevel.value_or(0),
             .anaglyph = existingData.anaglyph.value_or(false),
-            .otherStereoFormats = output->initialVirtualMode() ? output->isSplitEyeDisplay() : (glassesTwinChosen || existingData.otherStereoFormats.value_or(output->otherStereoFormats())),
+            .otherStereoFormats = output->initialVirtualMode() && !output->offersNetworkFormats() ? output->isSplitEyeDisplay() : (glassesTwinChosen || existingData.otherStereoFormats.value_or(output->otherStereoFormats())),
             .stereoGlasses = stereoGlasses,
         };
         if (setupState) {

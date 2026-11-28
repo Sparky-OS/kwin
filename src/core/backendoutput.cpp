@@ -369,6 +369,10 @@ void BackendOutput::initializeVirtualOutput(const VirtualOutputProperties &prope
     information.initialVirtualMode = modeline;
     if (properties.splitEye) {
         information.capabilities |= Capability::VirtualStereo;
+    } else if (properties.networked) {
+        // a network screen offers the 3D formats and the eye swap a monitor offers: the device behind it
+        // (a television behind a Cast device) takes the packing the person chooses for it
+        information.capabilities |= Capability::VirtualStereo | Capability::StereoSwapEyes;
     }
     setInformation(information);
 
@@ -384,6 +388,59 @@ void BackendOutput::initializeVirtualOutput(const VirtualOutputProperties &prope
     state.desiredMode = modeline;
     state.otherStereoFormats = properties.splitEye;
     setState(state);
+}
+
+bool BackendOutput::offersNetworkFormats() const
+{
+    return isNetworked() && !isSplitEyeDisplay();
+}
+
+QList<std::shared_ptr<OutputMode>> BackendOutput::withNetworkFormatModes(const QList<std::shared_ptr<OutputMode>> &modes, bool anaglyph, bool otherStereoFormats)
+{
+    using Flag = OutputModeline::Flag;
+    // the 2D modes stay, the twins are made again from them; a twin already made is kept as the same object
+    QList<std::shared_ptr<OutputMode>> result;
+    QList<std::shared_ptr<OutputMode>> previousTwins;
+    for (const auto &mode : modes) {
+        if (mode->flags() & Flag::VirtualStereo) {
+            previousTwins.append(mode);
+        } else {
+            result.append(mode);
+        }
+    }
+    const auto bases = result;
+    for (const auto &base : bases) {
+        if (base->flags() & Flag::Custom) {
+            continue;
+        }
+        // a monitor's twins under a monitor's conditions (DrmConnector::withVirtualStereoModes); a network screen's
+        // mode is its native raster
+        QList<Flag> layouts;
+        if (otherStereoFormats) {
+            // every packing left eye first: the output's eye swap gives the other order
+            layouts << Flag::Stereo3DSideBySideHalf << Flag::Stereo3DTopAndBottom;
+            // a mode two eyes wide: each eye whole in its half
+            if (isTwoEyesWide(base->size())) {
+                layouts << Flag::Stereo3DSideBySideFull;
+            }
+            // the interleaved packings of a passive panel
+            layouts << Flag::Stereo3DRowsLeftFirst << Flag::Stereo3DColumnsLeftFirst << Flag::Stereo3DCheckerboardLeftFirst;
+            // frame sequential is not offered: a stream sends a frame on damage, not at every refresh, so alternate
+            // frames cannot carry alternate eyes
+        }
+        if (anaglyph) {
+            layouts << Flag::Stereo3DAnaglyphModern << Flag::Stereo3DAnaglyphCrt;
+        }
+        for (const Flag layout : layouts) {
+            const OutputModeline twin(base->size(), base->refreshRate(), Flag::VirtualStereo | layout);
+            if (auto previous = twin.match(previousTwins)) {
+                result.append(previous);
+            } else {
+                result.append(std::make_shared<OutputMode>(twin));
+            }
+        }
+    }
+    return result;
 }
 
 const Edid &BackendOutput::edid() const
