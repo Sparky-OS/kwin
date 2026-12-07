@@ -1,8 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <QElapsedTimer>
 #include <QTest>
+#include <QVector2D>
+#include <QVector4D>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
+#include <span>
 
 #include "core/rendertarget.h"
 #include "core/renderviewport.h"
@@ -10,7 +15,10 @@
 #include "opengl/eglcontext.h"
 #include "opengl/egldisplay.h"
 #include "opengl/glframebuffer.h"
+#include "opengl/glshader.h"
+#include "opengl/glshadermanager.h"
 #include "opengl/gltexture.h"
+#include "opengl/glvertexbuffer.h"
 #include "scene/itemrenderer_opengl.h"
 #include "scene/opengl/texture.h"
 #include "scene/surfaceitem.h"
@@ -234,6 +242,101 @@ private Q_SLOTS:
                   filtered ? "area" : "bilinear", timer.nsecsElapsed() / 20.0 / 1e6, glGetString(GL_RENDERER));
         }
         context->popFramebuffer();
+        QCOMPARE(glGetError(), GLenum(GL_NO_ERROR));
+    }
+
+    // Row 1034: what the area shrink of a phone's stream costs against the single sample it replaced, a stereo frame
+    // (both eyes of a 960x1080 desktop drawn into the stream's canvas): the same draw as the screencast plugin's
+    // drawShrunk (MapTexture with the area filter, one quad per eye) and its former blit with GL_LINEAR.
+    void streamShrinkCost_data()
+    {
+        QTest::addColumn<QSize>("canvas");
+        QTest::addRow("1440x810") << QSize(1440, 810);
+        QTest::addRow("1280x720") << QSize(1280, 720);
+        QTest::addRow("960x540") << QSize(960, 540);
+        QTest::addRow("640x360") << QSize(640, 360);
+    }
+
+    void streamShrinkCost()
+    {
+        QFETCH(QSize, canvas);
+        const auto display = EglDisplay::create(eglGetDisplay(EGL_DEFAULT_DISPLAY), nullptr);
+        QVERIFY(display);
+        const auto context = EglContext::create(display.get(), EGL_NO_CONFIG_KHR, nullptr);
+        QVERIFY(context);
+        QVERIFY(context->makeCurrent());
+        const QSize eye(960, 1080);
+        QImage input(eye, QImage::Format_RGBA8888_Premultiplied);
+        for (int y = 0; y < eye.height(); ++y) {
+            for (int x = 0; x < eye.width(); ++x) {
+                input.setPixel(x, y, qRgb((x * 17 + y * 13) % 256, (x * 7 + y * 23) % 256, (x * 3 + y * 11) % 256));
+            }
+        }
+        auto source = GLTexture::upload(input);
+        QVERIFY(source);
+        GLFramebuffer sourceFramebuffer(source.get());
+        QVERIFY(sourceFramebuffer.valid());
+        auto output = GLTexture::allocate(GL_RGBA8, canvas);
+        GLFramebuffer framebuffer(output.get());
+        QVERIFY(framebuffer.valid());
+        const int half = canvas.width() / 2;
+        const qreal scale = std::min(qreal(half) / eye.width(), qreal(canvas.height()) / eye.height());
+        const QSize place(std::lround(eye.width() * scale), std::lround(eye.height() * scale));
+        const std::array<Rect, 2> places{Rect((half - place.width()) / 2, (canvas.height() - place.height()) / 2, place.width(), place.height()),
+                                         Rect(half + (half - place.width()) / 2, (canvas.height() - place.height()) / 2, place.width(), place.height())};
+        auto area = [&] {
+            GLFramebuffer::pushFramebuffer(&framebuffer);
+            QMatrix4x4 projection;
+            projection.ortho(0, canvas.width(), 0, canvas.height(), -1, 1);
+            ShaderBinder binder(ShaderTrait::MapTexture | ShaderTrait::StereoAreaFilter);
+            binder.shader()->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, projection);
+            binder.shader()->setUniform(GLShader::IntUniform::Sampler, 0);
+            binder.shader()->setUniform("stereoTextureSize", QVector2D(eye.width(), eye.height()));
+            binder.shader()->setUniform("stereoEyeBounds", QVector4D(0, 0, 1, 1));
+            source->bind();
+            for (const Rect &p : places) {
+                const float x0 = p.x(), x1 = p.x() + p.width();
+                const float y0 = canvas.height() - (p.y() + p.height()), y1 = canvas.height() - p.y();
+                GLVertexBuffer *vbo = GLVertexBuffer::streamingBuffer();
+                vbo->reset();
+                vbo->setAttribLayout(std::span(GLVertexBuffer::GLVertex2DLayout), sizeof(GLVertex2D));
+                if (const auto map = vbo->map<GLVertex2D>(6)) {
+                    (*map)[0] = GLVertex2D{.position = QVector2D(x0, y0), .texcoord = QVector2D(0, 0)};
+                    (*map)[1] = GLVertex2D{.position = QVector2D(x1, y1), .texcoord = QVector2D(1, 1)};
+                    (*map)[2] = GLVertex2D{.position = QVector2D(x0, y1), .texcoord = QVector2D(0, 1)};
+                    (*map)[3] = GLVertex2D{.position = QVector2D(x0, y0), .texcoord = QVector2D(0, 0)};
+                    (*map)[4] = GLVertex2D{.position = QVector2D(x1, y0), .texcoord = QVector2D(1, 0)};
+                    (*map)[5] = GLVertex2D{.position = QVector2D(x1, y1), .texcoord = QVector2D(1, 1)};
+                    vbo->unmap();
+                    vbo->setVertexCount(6);
+                    glDisable(GL_BLEND);
+                    vbo->render(GL_TRIANGLES);
+                }
+            }
+            source->unbind();
+            GLFramebuffer::popFramebuffer();
+            glFinish();
+        };
+        auto blit = [&] {
+            GLFramebuffer::pushFramebuffer(&sourceFramebuffer);
+            for (const Rect &p : places) {
+                framebuffer.blitFromFramebuffer(Rect(QPoint(), eye), p, GL_LINEAR);
+            }
+            GLFramebuffer::popFramebuffer();
+            glFinish();
+        };
+        for (const bool filtered : {false, true}) {
+            const auto draw = filtered ? std::function<void()>(area) : std::function<void()>(blit);
+            draw();
+            QElapsedTimer timer;
+            timer.start();
+            for (int i = 0; i < 200; ++i) {
+                draw();
+            }
+            qInfo("stream shrink 960x1080 per eye to %dx%d per eye (canvas %dx%d), %s: %.3f ms a stereo frame, 200 frames, renderer=%s",
+                  place.width(), place.height(), canvas.width(), canvas.height(), filtered ? "area" : "single sample (blit, GL_LINEAR)",
+                  timer.nsecsElapsed() / 200.0 / 1e6, glGetString(GL_RENDERER));
+        }
         QCOMPARE(glGetError(), GLenum(GL_NO_ERROR));
     }
 };

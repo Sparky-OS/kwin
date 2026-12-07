@@ -101,6 +101,8 @@ private Q_SLOTS:
     void testNativePanelMirror();
     void testNativePanelRefresh();
     void testPanelTransmissionSize();
+    void testPanelTransmissionShrink_data();
+    void testPanelTransmissionShrink();
     void testNetworkedOutput_data();
     void testNetworkedOutput();
     void testNetworkedFormatChangeReachesStream();
@@ -528,6 +530,165 @@ void ScreencastingTest::testPanelTransmissionSize()
     receiver.stopStreaming();
     stream.reset();
     QTRY_COMPARE(workspace()->outputs().size(), outputCount);
+}
+
+// Row 1034: KWin integrates the area for any shrink (Daniel, 2026-10-22, "agreed"). A desktop whose every 3x3 block
+// is black with one white pixel at its centre: sent at a third, each sent pixel is its block's mean (255 / 9, about 28),
+// not the centre pixel one sample reads (255); sent at a half or two thirds, the picture keeps the desktop's mean
+// (one sample at two thirds reads a quarter of a quarter of the dot, about 16); at its own size, the desktop itself.
+// KWIN_PHONE_SHRINK_PROOF names a folder for the pictures received, to compare one build's with another's.
+void ScreencastingTest::testPanelTransmissionShrink_data()
+{
+    QTest::addColumn<QSize>("panel");
+    QTest::addColumn<QSize>("modeEye");
+    QTest::addColumn<QSize>("transmission");
+    QTest::addColumn<QString>("expect");
+    QTest::newRow("own size") << QSize(1920, 1080) << QSize() << QSize() << QStringLiteral("exact");
+    QTest::newRow("a third") << QSize(1920, 1080) << QSize() << QSize(640, 360) << QStringLiteral("blocks");
+    QTest::newRow("a half") << QSize(1920, 1080) << QSize() << QSize(960, 540) << QStringLiteral("mean");
+    QTest::newRow("two thirds") << QSize(1920, 1080) << QSize() << QSize(1280, 720) << QStringLiteral("mean");
+    // the computer's 1280x1024 screen as the desktop of a larger panel, sent at the panel's size: an enlargement
+    QTest::newRow("enlarged") << QSize(3840, 2160) << QSize(1280, 1024) << QSize(3840, 2160) << QStringLiteral("enlarged");
+}
+
+void ScreencastingTest::testPanelTransmissionShrink()
+{
+    QFETCH(QSize, panel);
+    QFETCH(QSize, modeEye);
+    QFETCH(QSize, transmission);
+    QFETCH(QString, expect);
+    const auto outputCount = workspace()->outputs().size();
+    auto stream = std::make_unique<Test::ScreencastingStreamV1>(nullptr);
+    stream->init(Test::screencasting()->stream_virtual_output_with_properties(QStringLiteral("shrink-phone"), QStringLiteral("Shrink phone panel"),
+        panel.width(), panel.height(), 60000, wl_fixed_from_double(1), 120, 68, 1, QtWayland::zkde_screencast_unstable_v1::pointer_hidden));
+    QSignalSpy created(stream.get(), &Test::ScreencastingStreamV1::created);
+    QVERIFY(created.wait());
+    QTRY_COMPARE(workspace()->outputs().size(), outputCount + 1);
+    auto backendOutput = kwinApp()->outputBackend()->findOutput(QStringLiteral("Virtual-shrink-phone"));
+    QVERIFY(backendOutput);
+    auto output = workspace()->findOutput(backendOutput);
+    QVERIFY(output);
+    const auto closeStream = qScopeGuard([&] {
+        stream.reset();
+    });
+    if (!modeEye.isEmpty()) {
+        OutputConfiguration configuration;
+        configuration.source = OutputConfiguration::Source::User;
+        configuration.changeSet(backendOutput)->currentMode = OutputModeline(QSize(modeEye.width() * 2, modeEye.height()), 60000,
+            OutputModeline::Flag::VirtualStereo | OutputModeline::Flag::Stereo3DSideBySideHalf);
+        configuration.changeSet(backendOutput)->automaticMode = false;
+        QCOMPARE(workspace()->applyOutputConfiguration(configuration), OutputConfigurationError::None);
+    }
+    const QSize eye = output->pixelSize();
+    QCOMPARE(eye, modeEye.isEmpty() ? QSize(panel.width() / 2, panel.height()) : modeEye);
+
+    QImage fixture(eye, QImage::Format_RGBA8888_Premultiplied);
+    fixture.fill(Qt::black);
+    for (int y = 1; y < eye.height(); y += 3) {
+        for (int x = 1; x < eye.width(); x += 3) {
+            fixture.setPixelColor(x, y, Qt::white);
+        }
+    }
+    QTemporaryDir fixtureDirectory;
+    QVERIFY(fixtureDirectory.isValid());
+    const auto fixturePath = fixtureDirectory.filePath(QStringLiteral("fixture.png"));
+    QVERIFY(fixture.save(fixturePath));
+    QProcess producer;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("WAYLAND_DISPLAY"), waylandServer()->socketName());
+    producer.setProcessEnvironment(environment);
+    producer.setProgram(QCoreApplication::applicationDirPath() + QStringLiteral("/capturefixture"));
+    producer.setArguments({fixturePath, QString::number(eye.width()), QString::number(eye.height()), QStringLiteral("plain")});
+    const auto stopProducer = qScopeGuard([&] {
+        producer.terminate();
+        producer.waitForFinished();
+    });
+    producer.start();
+    Window *window = Test::waitForWaylandWindowShown();
+    QVERIFY2(window, producer.readAllStandardError().constData());
+    window->move(output->geometry().topLeft());
+    QCOMPARE(window->frameGeometry().toRect(), output->geometry());
+
+    if (!transmission.isEmpty()) {
+        OutputConfiguration configuration;
+        configuration.source = OutputConfiguration::Source::User;
+        configuration.changeSet(backendOutput)->transmissionSize = transmission;
+        QCOMPARE(workspace()->applyOutputConfiguration(configuration), OutputConfigurationError::None);
+    }
+    const QSize sent = transmission.isEmpty() ? QSize(eye.width() * 2, eye.height()) : transmission;
+
+    PipeWireSourceStream receiver;
+    receiver.setAllowDmaBuf(false);
+    std::optional<QImage> image;
+    connect(&receiver, &PipeWireSourceStream::frameReceived, this, [&](const PipeWireFrame &frame) {
+        if (frame.dataFrame) {
+            image = frame.dataFrame->toImage().convertedTo(QImage::Format_RGBA8888);
+        }
+    });
+    receiver.createStream(stream->nodeId(), 0);
+    // the window's picture is in the stream once a frame of the sent size shows the dots somewhere
+    auto anyLight = [](const QImage &picture) {
+        for (int y = 0; y < picture.height(); y += 7) {
+            for (int x = 0; x < picture.width(); x += 5) {
+                if (picture.pixelColor(x, y).green() > 8) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(image.has_value() && image->size() == sent && anyLight(*image), 10000);
+    const QImage picture = *image;
+    if (const QString proof = qEnvironmentVariable("KWIN_PHONE_SHRINK_PROOF"); !proof.isEmpty()) {
+        QVERIFY(picture.save(proof + QLatin1Char('/') + QString::fromLatin1(QTest::currentDataTag()).replace(QLatin1Char(' '), QLatin1Char('-')) + QStringLiteral(".png")));
+    }
+
+    // each eye's place in its half, as the canvas fit puts it: one factor, centred
+    const int half = sent.width() / 2;
+    const qreal factor = std::min(qreal(half) / eye.width(), qreal(sent.height()) / eye.height());
+    const QSize place(int(std::lround(eye.width() * factor)), int(std::lround(eye.height() * factor)));
+    double sum = 0;
+    int count = 0;
+    int worst = 0;
+    for (int e = 0; e < 2; ++e) {
+        const QPoint origin(e * half + (half - place.width()) / 2, (sent.height() - place.height()) / 2);
+        // leave the outer ring of each place out: its pixels may share an edge with the black around it
+        for (int y = 1; y < place.height() - 1; ++y) {
+            for (int x = 1; x < place.width() - 1; ++x) {
+                const int value = picture.pixelColor(origin.x() + x, origin.y() + y).green();
+                sum += value;
+                ++count;
+                if (expect == QStringLiteral("blocks")) {
+                    worst = std::max(worst, std::abs(value - 28));
+                }
+            }
+        }
+        if (expect == QStringLiteral("exact")) {
+            // the window may stand at a depth of its own in each eye: the eye is the desktop at one horizontal shift
+            int best = 255;
+            for (int dx = -8; dx <= 8; ++dx) {
+                int shiftWorst = 0;
+                for (int y = 1; y < eye.height() && shiftWorst < best; y += 2) {
+                    for (int x = 16; x < eye.width() - 16; ++x) {
+                        shiftWorst = std::max(shiftWorst, std::abs(picture.pixelColor(origin.x() + x, origin.y() + y).green() - QColor(fixture.pixel(x - dx, y)).green()));
+                    }
+                }
+                best = std::min(best, shiftWorst);
+            }
+            worst = std::max(worst, best);
+        }
+    }
+    const double mean = sum / count;
+    qInfo() << "transmission" << sent << "eye place" << place << "mean" << mean << "worst" << worst << "(the desktop's mean" << 255.0 / 9 << ")";
+    if (expect == QStringLiteral("exact")) {
+        QCOMPARE(worst, 0);
+    } else if (expect == QStringLiteral("blocks")) {
+        QVERIFY2(worst <= 2, qPrintable(QStringLiteral("a pixel is %1 off its block's mean of 28").arg(worst)));
+    } else if (expect == QStringLiteral("mean")) {
+        QVERIFY2(std::abs(mean - 255.0 / 9) <= 1.5, qPrintable(QStringLiteral("mean %1 against the desktop's %2").arg(mean).arg(255.0 / 9)));
+    }
+
+    receiver.stopStreaming();
 }
 
 // A network screen without split eyes (a Cast device) is a screen like the others: what its stream carries is that
