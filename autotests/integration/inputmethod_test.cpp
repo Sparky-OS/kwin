@@ -1175,6 +1175,7 @@ void InputMethodTest::testOnScreenKeyboardKeepsFieldInView()
         if (!surfaceConfigureRequestedSpy.wait()) {
             return false;
         }
+        shellSurface->xdgSurface()->ack_configure(surfaceConfigureRequestedSpy.last()[0].toInt());
         Test::render(surface.get(), toplevelConfigureRequestedSpy.last().first().value<QSize>(), Qt::red);
         return frameGeometryChangedSpy.wait();
     };
