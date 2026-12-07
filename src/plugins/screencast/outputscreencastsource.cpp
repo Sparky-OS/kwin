@@ -34,9 +34,12 @@
 #include "scene/itemrenderer.h"
 
 #include <QScopeGuard>
+#include <QVector2D>
+#include <QVector4D>
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <span>
 #include "workspace.h"
 #include "window.h"
 
@@ -257,6 +260,66 @@ static std::optional<std::array<Rect, 2>> fitEyes(const QSize &eye, const QSize 
     return std::array<Rect, 2>{Rect((half - width) / 2, y, width, height), Rect(half + (half - width) / 2, y, width, height)};
 }
 
+// Row 1034: KWin integrates the area for any shrink (Daniel, 2026-10-22, "agreed"). A picture drawn smaller than its
+// source takes every source pixel under each of its pixels, with the area filter the scene draws a declared window's
+// eyes with (base.frag's stereoAreaSample, in the eye's own texels, nothing from beyond its edges); a picture drawn at
+// its own size or larger keeps the copy it had.
+static bool shrinks(const QSize &source, const QSize &destination)
+{
+    return destination.width() < source.width() || destination.height() < source.height();
+}
+
+// The whole of SOURCE, a framebuffer's colour attachment read row for row as a blit reads it, into PLACE of TARGET,
+// placed as GLFramebuffer::blitFromFramebuffer places a rectangle, through the area filter.
+static void drawShrunk(GLTexture *source, GLFramebuffer *target, const Rect &place)
+{
+    GLFramebuffer::pushFramebuffer(target);
+    // the blit's own coordinates: storage rows, the first one at GL's y 0, both pictures alike
+    const QSize size = target->size();
+    const float x0 = place.x();
+    const float x1 = place.x() + place.width();
+    const float y0 = size.height() - (place.y() + place.height());
+    const float y1 = size.height() - place.y();
+    QMatrix4x4 projection;
+    projection.ortho(0, size.width(), 0, size.height(), -1, 1);
+    ShaderBinder binder(ShaderTrait::MapTexture | ShaderTrait::StereoAreaFilter);
+    GLShader *shader = binder.shader();
+    shader->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, projection);
+    shader->setUniform(GLShader::IntUniform::Sampler, 0);
+    shader->setUniform("stereoTextureSize", QVector2D(source->width(), source->height()));
+    shader->setUniform("stereoEyeBounds", QVector4D(0, 0, 1, 1));
+    GLVertexBuffer *vbo = GLVertexBuffer::streamingBuffer();
+    vbo->reset();
+    vbo->setAttribLayout(std::span(GLVertexBuffer::GLVertex2DLayout), sizeof(GLVertex2D));
+    if (const auto map = vbo->map<GLVertex2D>(6)) {
+        (*map)[0] = GLVertex2D{.position = QVector2D(x0, y0), .texcoord = QVector2D(0, 0)};
+        (*map)[1] = GLVertex2D{.position = QVector2D(x1, y1), .texcoord = QVector2D(1, 1)};
+        (*map)[2] = GLVertex2D{.position = QVector2D(x0, y1), .texcoord = QVector2D(0, 1)};
+        (*map)[3] = GLVertex2D{.position = QVector2D(x0, y0), .texcoord = QVector2D(0, 0)};
+        (*map)[4] = GLVertex2D{.position = QVector2D(x1, y0), .texcoord = QVector2D(1, 0)};
+        (*map)[5] = GLVertex2D{.position = QVector2D(x1, y1), .texcoord = QVector2D(1, 1)};
+        vbo->unmap();
+        vbo->setVertexCount(6);
+        glDisable(GL_BLEND);
+        glActiveTexture(GL_TEXTURE0);
+        source->bind();
+        vbo->render(GL_TRIANGLES);
+        source->unbind();
+    }
+    GLFramebuffer::popFramebuffer();
+}
+
+// The eye in m_eyeFramebuffer, the current framebuffer, into PLACE of TARGET: the area filter for a shrink, the blit
+// with FILTER otherwise.
+void OutputScreenCastSource::placeEye(GLFramebuffer *target, const Rect &place, unsigned int filter)
+{
+    if (shrinks(m_eyeTexture->size(), place.size())) {
+        drawShrunk(m_eyeTexture.get(), target, place);
+    } else {
+        target->blitFromFramebuffer(Rect(QPoint(), m_eyeTexture->size()), place, filter);
+    }
+}
+
 Region OutputScreenCastSource::render(QImage *target, const Region &bufferRepair)
 {
     auto texture = GLTexture::allocate(GL_RGBA8, target->size());
@@ -339,26 +402,56 @@ bool OutputScreenCastSource::copyStereoEyes(const RenderTarget &target, GLFrameb
         return false;
     }
     GLFramebuffer *destination = target.framebuffer();
-    GLFramebuffer::pushFramebuffer(destination);
-    glClearColor(0, 0, 0, 0);
-    glClear(GL_COLOR_BUFFER_BIT);
-    GLFramebuffer::popFramebuffer();
+    // a stream fitted to another size (row 1034) takes each eye straight from the pair, scaled once into its place there;
+    // a stream of the output's own size takes it through the eye buffer, copied 1:1
+    const bool direct = m_eyePlace[0].size() != destination->size();
+    if (!direct) {
+        GLFramebuffer::pushFramebuffer(destination);
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        GLFramebuffer::popFramebuffer();
+    }
     for (int eye = 0; eye < 2; ++eye) {
         const auto &slot = (eye == 0) != backendOutput()->stereoSwapEyes() ? eyes->left : eyes->right;
-        GLFramebuffer::pushFramebuffer(destination);
+        GLFramebuffer *drawTarget = destination;
+        Rect drawPlace = place;
+        if (direct) {
+            const Rect &eyePlace = m_eyePlace[eye];
+            const qreal sx = qreal(eyePlace.width()) / destination->size().width();
+            const qreal sy = qreal(eyePlace.height()) / destination->size().height();
+            const int left = eyePlace.x() + int(std::lround(place.x() * sx));
+            const int right = eyePlace.x() + int(std::lround((place.x() + place.width()) * sx));
+            const int top = eyePlace.y() + int(std::lround(place.y() * sy));
+            const int bottom = eyePlace.y() + int(std::lround((place.y() + place.height()) * sy));
+            drawTarget = streamTarget;
+            drawPlace = Rect(left, top, std::max(1, right - left), std::max(1, bottom - top));
+        }
+        // Daniel, 2026-10-22: KWin integrates the area for any shrink
+        const bool shrink = shrinks(eyes->size, drawPlace.size());
+        GLFramebuffer::pushFramebuffer(drawTarget);
         QMatrix4x4 matrix;
-        matrix.ortho(QRectF(QPointF(), destination->size()));
-        matrix.translate(place.x(), place.y());
-        ShaderBinder binder(ShaderTrait::MapTexture | ShaderTrait::TransformColorspace);
+        matrix.ortho(QRectF(QPointF(), drawTarget->size()));
+        matrix.translate(drawPlace.x(), drawPlace.y());
+        ShaderTraits traits = ShaderTrait::MapTexture | ShaderTrait::TransformColorspace;
+        if (shrink) {
+            traits |= ShaderTrait::StereoAreaFilter;
+        }
+        ShaderBinder binder(traits);
         binder.shader()->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, matrix);
         binder.shader()->setColorspaceUniforms(*conversion);
+        if (shrink) {
+            binder.shader()->setUniform("stereoTextureSize", QVector2D(slot->texture()->width(), slot->texture()->height()));
+            binder.shader()->setUniform("stereoEyeBounds", QVector4D(0, 0, 1, 1));
+        }
         slot->texture()->setFilter(GL_LINEAR);
         glDisable(GL_BLEND);
-        slot->texture()->render(Rect(QPoint(), eyes->size), Region::infinite(), place.size(), 1);
+        slot->texture()->render(Rect(QPoint(), eyes->size), Region::infinite(), drawPlace.size(), 1);
         GLFramebuffer::popFramebuffer();
-        GLFramebuffer::pushFramebuffer(destination);
-        streamTarget->blitFromFramebuffer(Rect(QPoint(), destination->size()), m_eyePlace[eye], m_eyeFilter);
-        GLFramebuffer::popFramebuffer();
+        if (!direct) {
+            GLFramebuffer::pushFramebuffer(destination);
+            streamTarget->blitFromFramebuffer(Rect(QPoint(), destination->size()), m_eyePlace[eye], m_eyeFilter);
+            GLFramebuffer::popFramebuffer();
+        }
     }
     EGLNativeFence fence(EglContext::currentContext()->displayObject());
     if (fence.isValid()) {
@@ -447,7 +540,7 @@ Region OutputScreenCastSource::renderStereo(GLFramebuffer *target)
         renderer->setStereoEye((eye == 0) != backendOutput()->stereoSwapEyes() ? StereoEye::Left : StereoEye::Right);
         m_sceneView->paint(beginInfo->renderTarget, m_sceneView->renderOffset(), eyeDamage);
         GLFramebuffer::pushFramebuffer(m_eyeFramebuffer.get());
-        target->blitFromFramebuffer(Rect(QPoint(), eyeSize), m_eyePlace[eye], m_eyeFilter);
+        placeEye(target, m_eyePlace[eye], m_eyeFilter);
         GLFramebuffer::popFramebuffer();
     }
     m_sceneView->postPaint();
@@ -551,7 +644,7 @@ Region OutputScreenCastSource::renderNetworkFormat(GLFramebuffer *target, Output
                 m_firstEyeFramebuffer->blitFromFramebuffer(Rect(QPoint(), eyeSize), Rect(QPoint(), eyeSize), GL_NEAREST);
             }
         } else {
-            target->blitFromFramebuffer(Rect(QPoint(), eyeSize), storage.map(places[eye], frameSize), GL_LINEAR);
+            placeEye(target, storage.map(places[eye], frameSize), GL_LINEAR);
         }
         GLFramebuffer::popFramebuffer();
     }

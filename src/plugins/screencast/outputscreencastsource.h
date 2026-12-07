@@ -64,6 +64,7 @@ private:
     void updateView();
     void followPanel();
     void repaintWhole();
+    void placeEye(GLFramebuffer *target, const Rect &place, unsigned int filter);
 
     QPointer<LogicalOutput> m_output;
     QPointer<BackendOutput> m_panel;
@@ -72,7 +73,8 @@ private:
     std::unique_ptr<FilteredSceneView> m_sceneView;
     std::unique_ptr<ItemTreeView> m_cursorView;
     std::unique_ptr<GLTexture> m_eyeTexture;
-    // Where each eye goes in the stream's buffer, and the filter: the eye's own half at 1:1, or fitted (row 1034).
+    // Where each eye goes in the stream's buffer, and the filter: the eye's own half at 1:1, or fitted (row 1034);
+    // a fitted eye smaller than the eye is drawn through the area filter, a larger one with the blit's GL_LINEAR.
     std::array<Rect, 2> m_eyePlace;
     unsigned int m_eyeFilter = 0x2600; // GL_NEAREST; GL_LINEAR (0x2601) when fitted
     std::unique_ptr<GLFramebuffer> m_eyeFramebuffer;
