@@ -1027,3 +1027,16 @@ msgstr "(%1, %2)"
 msgctxt "(x, y) coordinates separator in size/position"
 msgid "x"
 msgstr "x"
+
+msgid "None (2D)"
+msgstr "Ninguno (2D)"
+
+msgid "Side by side (full), left eye first"
+msgstr "Lado a lado (completo), ojo izquierdo primero"
+
+msgid "Stereo content"
+msgstr "Contenido estéreo"
+
+msgctxt "@info:tooltip"
+msgid "The window's picture holds two views, one for each eye. In a 3D mode each view goes to its eye, with anaglyph the two are mixed, and otherwise the left view is shown."
+msgstr "La imagen de la ventana contiene dos vistas, una para cada ojo. En un modo 3D, cada vista se dirige a su ojo. En anaglifo se combinan las dos. En los demás casos se muestra la vista izquierda."

@@ -1529,3 +1529,16 @@ msgstr "x"
 
 #~ msgid "&Detect"
 #~ msgstr "E&rkennen"
+
+msgid "None (2D)"
+msgstr "Keine (2D)"
+
+msgid "Side by side (full), left eye first"
+msgstr "Side-by-Side (voll), linkes Auge zuerst"
+
+msgid "Stereo content"
+msgstr "Stereoinhalt"
+
+msgctxt "@info:tooltip"
+msgid "The window's picture holds two views, one for each eye. In a 3D mode each view goes to its eye, with anaglyph the two are mixed, and otherwise the left view is shown."
+msgstr "Das Fensterbild enthält zwei Ansichten, eine für jedes Auge. In einem 3D-Modus erhält jedes Auge seine Ansicht. Beim Anaglyphenverfahren werden beide Ansichten gemischt. Sonst wird die linke Ansicht angezeigt."

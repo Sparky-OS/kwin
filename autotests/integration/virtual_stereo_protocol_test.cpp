@@ -119,13 +119,16 @@ private Q_SLOTS:
         QTRY_COMPARE(devices.outputs.size(), 1u);
         auto &device = *devices.outputs.front();
         QTRY_VERIFY(device.doneCount > 0);
-        QCOMPARE(device.modes.size(), 2u);
+        // row 1034: each size split-eye and plain (the panel's own per eye, 1280x720, the computer's screens), and the
+        // panel's whole size as a plain mode
+        QCOMPARE(device.modes.size(), size_t(output->modes().size()));
+        QVERIFY(device.modes.size() >= 5u);
         const auto current = std::ranges::find_if(device.modes, [&](const auto &mode) { return mode->object() == device.current; });
         QVERIFY(current != device.modes.end());
         QCOMPARE((*current)->panelSize, QSize(2400, 1080));
         QCOMPARE((*current)->viewSize, QSize(1200, 1080));
         for (const auto &mode : device.modes) {
-            QCOMPARE(mode->viewSize, QSize(mode->flags & 4 ? 1200 : 2400, 1080));
+            QCOMPARE(mode->viewSize, mode->flags & 4 ? QSize(mode->panelSize.width() / 2, mode->panelSize.height()) : mode->panelSize);
         }
         devices.stop();
         backend->removeVirtualOutput(output);

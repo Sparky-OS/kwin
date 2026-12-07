@@ -11,6 +11,8 @@
 #include "drm_gpu.h"
 #include "drm_logging.h"
 #include "drm_virtual_output.h"
+#include "core/colorconversion.h"
+#include "core/stereoeyepair.h"
 #include "opengl/eglnativefence.h"
 #include "opengl/eglswapchain.h"
 #include "opengl/glrendertimequery.h"
@@ -125,6 +127,19 @@ std::shared_ptr<EglSwapchain> VirtualEglGbmLayer::createGbmSwapchain() const
 bool VirtualEglGbmLayer::doesGbmSwapchainFit(EglSwapchain *swapchain) const
 {
     return swapchain && swapchain->size() == m_output->modeSize();
+}
+
+bool VirtualEglGbmLayer::canCopyEyes(const StereoEyePair &eyes) const
+{
+    return eyes.owner == m_eglBackend->openglContext()
+        && eyes.transform == OutputTransform(OutputTransform::Normal).combine(OutputTransform::FlipY)
+        && m_output->transform() == OutputTransform::Normal
+        && ColorConversionTable::forCopy(eyes.blendingColor, ColorDescription::sRGB, eyesHdrContent(), nullptr);
+}
+
+std::shared_ptr<const ColorConversionTable> VirtualEglGbmLayer::eyesConversion(const StereoEyePair &eyes) const
+{
+    return ColorConversionTable::forCopy(eyes.blendingColor, ColorDescription::sRGB, eyesHdrContent(), nullptr);
 }
 
 bool VirtualEglGbmLayer::earlyScanoutChecks()

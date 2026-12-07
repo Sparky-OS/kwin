@@ -5,7 +5,7 @@
 
     SPDX-License-Identifier: LGPL-2.1-or-later
   ]]></copyright>
-    <interface name="zkde_screencast_unstable_v1" version="7">
+    <interface name="zkde_screencast_unstable_v1" version="8">
         <description summary="Protocol for managing PipeWire feeds of the different displays and windows">
             Warning! The protocol described in this file is a desktop environment
             implementation detail. Regular clients must not use this protocol.
@@ -13,11 +13,13 @@
             version of the extension.
         </description>
 
-        <enum name="pointer">
+        <enum name="pointer" bitfield="true">
             <description summary="Stream consumer attachment attributes" />
             <entry name="hidden" value="1" summary="No cursor"/>
             <entry name="embedded" value="2" summary="Render the cursor on the stream"/>
             <entry name="metadata" value="4" summary="Send metadata about where the cursor is through PipeWire"/>
+            <entry name="force_mono" value="256" since="8"
+                   summary="Select a single view for an output, window or region stream"/>
         </enum>
 
         <request name="stream_output">

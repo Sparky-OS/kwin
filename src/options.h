@@ -15,6 +15,9 @@
 #include "main.h"
 
 #include <KConfigWatcher>
+#include <QHash>
+
+#include <utility>
 
 namespace KWin
 {
@@ -652,6 +655,12 @@ public:
     qreal stereoSunkLimit() const;
     qreal stereoPoppedLimit() const;
     /**
+     * How far an element drawn inside a window (a button, a field, a page) may lie in front of or
+     * behind the surface it lies on, as the parallax between the eyes in pixels at 1920 wide: the
+     * person's element limit, one step of depth inside a window. Zero lays the elements flat.
+     */
+    qreal stereoElementLimit() const;
+    /**
      * The invisible border, in logical pixels, that keeps popups away from the edges of an output that shows stereo 3D.
      * Zero switches it off.
      */
@@ -722,6 +731,8 @@ public:
     void setAllowTearing(bool allow);
     void setStereoSunkLimit(qreal limit);
     void setStereoPoppedLimit(qreal limit);
+    void setStereoElementLimit(qreal limit);
+    std::pair<qreal, qreal> stereoDisplayDepthOverrides(const QString &outputId) const;
     void setStereoPopupBorder(qreal border);
     void setStereoEffectSunkLimit(qreal limit);
     void setStereoEffectPoppedLimit(qreal limit);
@@ -977,6 +988,8 @@ private:
     bool m_allowTearing = true;
     qreal m_stereoSunkLimit = 10;
     qreal m_stereoPoppedLimit = 4;
+    qreal m_stereoElementLimit = 1;
+    QHash<QString, std::pair<qreal, qreal>> m_stereoDisplayDepthOverrides;
     qreal m_stereoPopupBorder = 10;
     qreal m_stereoEffectSunkLimit = 30;
     qreal m_stereoEffectPoppedLimit = 12;

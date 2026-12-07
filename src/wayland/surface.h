@@ -11,7 +11,10 @@
 #include "core/renderbackend.h"
 #include "effect/globals.h"
 
+#include <utility>
+
 #include <QObject>
+#include <QUuid>
 
 struct wl_resource;
 
@@ -371,7 +374,8 @@ public:
      * shown in depth now (@a awake) and which of its edges lie on its output's edge. Only changes
      * are sent.
      */
-    void setStereoDepthState(bool awake, Qt::Edges outputEdges, qreal sunk, qreal popped);
+    void setStereoDepthState(bool awake, Qt::Edges outputEdges, qreal sunk, qreal popped, uint32_t outputWidth = 0, const QUuid &outputId = {},
+                             const std::pair<qreal, qreal> &elementLimit = {1, 1});
 
     /**
      * Returns the current release point for the buffer on this surface. The buffer keeps the

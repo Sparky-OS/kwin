@@ -29,6 +29,8 @@
 #include <QSGImageNode>
 #include <QSGTextureProvider>
 
+#include <tuple>
+
 namespace KWin
 {
 
@@ -38,9 +40,10 @@ static bool useGlThumbnails()
     return Compositor::self()->backend() && Compositor::self()->backend()->compositingType() == OpenGLCompositing && !qtQuickIsSoftware;
 }
 
-WindowThumbnailSource::WindowThumbnailSource(QQuickWindow *view, Window *handle)
+WindowThumbnailSource::WindowThumbnailSource(QQuickWindow *view, Window *handle, StereoEye eye)
     : m_view(view)
     , m_handle(handle)
+    , m_eye(eye)
 {
     connect(handle, &Window::frameGeometryChanged, this, [this]() {
         m_dirty = true;
@@ -77,10 +80,10 @@ WindowThumbnailSource::~WindowThumbnailSource()
     }
 }
 
-std::shared_ptr<WindowThumbnailSource> WindowThumbnailSource::getOrCreate(QQuickWindow *window, Window *handle)
+std::shared_ptr<WindowThumbnailSource> WindowThumbnailSource::getOrCreate(QQuickWindow *window, Window *handle, StereoEye eye)
 {
-    using WindowThumbnailSourceKey = std::pair<QQuickWindow *, Window *>;
-    const WindowThumbnailSourceKey key{window, handle};
+    using WindowThumbnailSourceKey = std::tuple<QQuickWindow *, Window *, StereoEye>;
+    const WindowThumbnailSourceKey key{window, handle, eye};
 
     static std::map<WindowThumbnailSourceKey, std::weak_ptr<WindowThumbnailSource>> sources;
     auto &source = sources[key];
@@ -88,7 +91,7 @@ std::shared_ptr<WindowThumbnailSource> WindowThumbnailSource::getOrCreate(QQuick
         return source.lock();
     }
 
-    auto s = std::make_shared<WindowThumbnailSource>(window, handle);
+    auto s = std::make_shared<WindowThumbnailSource>(window, handle, eye);
     source = s;
 
     QObject::connect(handle, &Window::destroyed, handle, [key]() {
@@ -138,10 +141,15 @@ void WindowThumbnailSource::update()
     // frame, which is not ideal, but it is acceptable for things such as thumbnails.
     const int mask = Scene::PAINT_WINDOW_TRANSFORMED;
     ItemRenderer *renderer = kwinApp()->scene()->renderer();
+    // a stereo surface gives the view of the renderer's eye (the left one for None): draw this source's eye,
+    // and leave the renderer's eye as it was found
+    const StereoEye previousEye = renderer->stereoEye();
+    renderer->setStereoEye(m_eye);
     renderer->beginFrame(offscreenRenderTarget, offscreenViewport);
     renderer->renderBackground(offscreenRenderTarget, offscreenViewport, offscreenRenderTarget.transformedRect());
     renderer->renderItem(offscreenRenderTarget, offscreenViewport, m_handle->windowItem(), mask, Region::infinite(), WindowPaintData{}, {}, {});
     renderer->endFrame();
+    renderer->setStereoEye(previousEye);
 
     // The fence is needed to avoid the case where qtquick renderer starts using
     // the texture while all rendering commands to it haven't completed yet.
@@ -284,10 +292,26 @@ void WindowThumbnailItem::resetSource()
     m_source.reset();
 }
 
+static StereoEye stereoEyeOf(WindowThumbnailItem::Eye eye)
+{
+    switch (eye) {
+    case WindowThumbnailItem::LeftEye:
+        return StereoEye::Left;
+    case WindowThumbnailItem::RightEye:
+        return StereoEye::Right;
+    case WindowThumbnailItem::Flat:
+        break;
+    }
+    return StereoEye::None;
+}
+
 void WindowThumbnailItem::updateSource()
 {
+    if (m_source) {
+        disconnect(m_source.get(), &WindowThumbnailSource::changed, this, &WindowThumbnailItem::update);
+    }
     if (useGlThumbnails() && window() && m_client) {
-        m_source = WindowThumbnailSource::getOrCreate(window(), m_client);
+        m_source = WindowThumbnailSource::getOrCreate(window(), m_client, stereoEyeOf(m_eye));
         connect(m_source.get(), &WindowThumbnailSource::changed, this, &WindowThumbnailItem::update);
     } else {
         m_source.reset();
@@ -354,6 +378,22 @@ void WindowThumbnailItem::setWId(const QUuid &wId)
 Window *WindowThumbnailItem::client() const
 {
     return m_client;
+}
+
+WindowThumbnailItem::Eye WindowThumbnailItem::eye() const
+{
+    return m_eye;
+}
+
+void WindowThumbnailItem::setEye(Eye eye)
+{
+    if (m_eye == eye) {
+        return;
+    }
+    m_eye = eye;
+    updateSource();
+    update();
+    Q_EMIT eyeChanged();
 }
 
 void WindowThumbnailItem::setClient(Window *client)

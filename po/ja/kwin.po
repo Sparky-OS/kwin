@@ -2594,10 +2594,10 @@ msgstr ""
 #: plugins/screencast/screencastmanager.cpp:81
 #: plugins/screencast/screencastmanager.cpp:97
 #: plugins/screencast/screencastmanager.cpp:151
-#, fuzzy, kde-format
+#, kde-format
 #| msgid "Suspend Compositing"
 msgid "Unsupported compositing type"
-msgstr "コンポジティングを一時停止"
+msgstr "対応していないコンポジット方式"
 
 #: plugins/screencast/screencastmanager.cpp:62
 #, kde-format
@@ -4413,3 +4413,134 @@ msgstr ""
 #, kde-format
 msgid "Xwayland has crashed"
 msgstr "Xwayland がクラッシュしました"
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view"
+msgstr "Throw (送る) の表示"
+
+
+#. Stereo headset Throw interface.
+msgid "Fit the whole desktop"
+msgstr "デスクトップ全体を収める"
+
+
+#. Stereo headset Throw interface.
+msgid "Full height with panning"
+msgstr "高さを維持して移動"
+
+
+#. Stereo headset Throw interface.
+msgid "Zoom a region"
+msgstr "領域を拡大"
+
+
+#. Stereo headset Throw interface.
+msgid "Follow the pointer"
+msgstr "ポインターに追従"
+
+
+#. Stereo headset Throw interface.
+msgid "Center the active window in the headset view"
+msgstr "ヘッドセットの中央にアクティブウィンドウを表示"
+
+
+#. Stereo headset Throw interface.
+msgid "Preview the view size…"
+msgstr "表示サイズのプレビュー…"
+
+
+#. Stereo headset Throw interface.
+msgid "Standalone display and KDE scale…"
+msgstr "独立画面と KDE の倍率…"
+
+
+#. Stereo headset Throw interface.
+msgid "Headset:"
+msgstr "ヘッドセット："
+
+
+#. Stereo headset Throw interface.
+msgid "Mirrored view:"
+msgstr "ミラー表示："
+
+
+#. Stereo headset Throw interface.
+msgid "Zoom:"
+msgstr "拡大率："
+
+
+#. Stereo headset Throw interface.
+msgid "Horizontal center:"
+msgstr "水平方向の中心："
+
+
+#. Stereo headset Throw interface.
+msgid "Vertical center:"
+msgstr "垂直方向の中心："
+
+
+#. Stereo headset Throw interface.
+msgid "These settings affect the headset’s mirrored Throw view. The real monitor and its windows keep their placement."
+msgstr "これらの設定はヘッドセットにミラー表示される Throw の画面に適用されます。実際のモニターとウィンドウの位置は変わりません。"
+
+
+#. Stereo headset Throw interface.
+msgid "Start Throwing to a headset, then open this window again."
+msgstr "ヘッドセットへの Throw (送る) を開始し、このウィンドウを開き直してください。"
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view saved."
+msgstr "Throw の表示を保存しました。"
+
+
+#. Stereo headset Throw interface.
+msgid "The Throw view could not be saved. Check that the headset is still connected."
+msgstr "Throw の表示を保存できませんでした。ヘッドセットがまだ接続されているか確認してください。"
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view preview"
+msgstr "Throw の表示プレビュー"
+
+
+#. Stereo headset Throw interface.
+msgid "Blue is the source desktop. White is the selected region. Pointer or active-window following moves this region. This diagram changes no display settings."
+msgstr "青は元のデスクトップ、白は選択領域です。ポインターやアクティブウィンドウに追従すると、この領域が移動します。この図は表示設定を変更しません。"
+
+#. Stereo 3D (Sparky Stereo OS)
+msgid "Invalid side by side (full) timing"
+msgstr "サイドバイサイド(フル)のタイミングが無効です"
+
+#. Stereo 3D (Sparky Stereo OS)
+msgid "Invalid stereo depth setting"
+msgstr "ステレオの奥行きの設定が無効です"
+
+msgid "Invalid iZ3D option"
+msgstr "iZ3D のオプションが無効です"
+
+msgid "Invalid stereo format toggle value"
+msgstr "ステレオ形式の切り替え値が無効です"
+
+msgid "Invalid stereo glasses value"
+msgstr "3D メガネの設定値が無効です"
+
+msgid "Invalid stereo pair value"
+msgstr "ステレオペアの値が無効です"
+
+msgid "Invalid swap eyes value"
+msgstr "左右の目の入れ替え値が無効です"
+
+msgid "Virtual panel configuration could not be applied"
+msgstr "仮想パネルの設定を適用できませんでした"
+
+msgid "Virtual panel properties are not supported"
+msgstr "仮想パネルのプロパティには対応していません"
+
+#. Stereo Throw: the window menu lists the network screens under Throw to.
+#: src/useractions.cpp
+#, kde-format
+msgctxt "@item:inmenu the network screens (Cast devices, phones) a window can be thrown to"
+msgid "Throw &to"
+msgstr "Throw (送る) の送信先(&T)"

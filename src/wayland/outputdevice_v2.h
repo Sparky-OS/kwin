@@ -115,6 +115,8 @@ private:
     void updateSideBySideFullTiming();
     void updateStereoDepth();
     void updateStereoGlasses();
+    void updateTransmissionSize();
+    void updateAutomaticMode();
 
     void scheduleDone();
 

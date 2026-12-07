@@ -4948,3 +4948,134 @@ msgstr "Xwayland 已崩潰"
 
 #~ msgid "Automatic screen rotation is disabled"
 #~ msgstr "自動螢幕旋轉已經停用"
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view"
+msgstr "Throw (傳送) 檢視"
+
+
+#. Stereo headset Throw interface.
+msgid "Fit the whole desktop"
+msgstr "符合整個桌面"
+
+
+#. Stereo headset Throw interface.
+msgid "Full height with panning"
+msgstr "保持全高並平移"
+
+
+#. Stereo headset Throw interface.
+msgid "Zoom a region"
+msgstr "放大區域"
+
+
+#. Stereo headset Throw interface.
+msgid "Follow the pointer"
+msgstr "跟隨指標"
+
+
+#. Stereo headset Throw interface.
+msgid "Center the active window in the headset view"
+msgstr "在頭戴裝置檢視中置中顯示作用中視窗"
+
+
+#. Stereo headset Throw interface.
+msgid "Preview the view size…"
+msgstr "預覽檢視大小…"
+
+
+#. Stereo headset Throw interface.
+msgid "Standalone display and KDE scale…"
+msgstr "獨立顯示螢幕和 KDE 縮放…"
+
+
+#. Stereo headset Throw interface.
+msgid "Headset:"
+msgstr "頭戴裝置："
+
+
+#. Stereo headset Throw interface.
+msgid "Mirrored view:"
+msgstr "鏡像檢視："
+
+
+#. Stereo headset Throw interface.
+msgid "Zoom:"
+msgstr "縮放："
+
+
+#. Stereo headset Throw interface.
+msgid "Horizontal center:"
+msgstr "水平中心："
+
+
+#. Stereo headset Throw interface.
+msgid "Vertical center:"
+msgstr "垂直中心："
+
+
+#. Stereo headset Throw interface.
+msgid "These settings affect the headset’s mirrored Throw view. The real monitor and its windows keep their placement."
+msgstr "這些設定會影響頭戴裝置中鏡像的 Throw 畫面。實體螢幕及其視窗的位置保持不變。"
+
+
+#. Stereo headset Throw interface.
+msgid "Start Throwing to a headset, then open this window again."
+msgstr "開始向頭戴裝置使用 Throw (傳送)，然後重新開啟此視窗。"
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view saved."
+msgstr "已儲存 Throw 檢視。"
+
+
+#. Stereo headset Throw interface.
+msgid "The Throw view could not be saved. Check that the headset is still connected."
+msgstr "無法儲存 Throw 檢視。請檢查頭戴裝置是否仍保持連線。"
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view preview"
+msgstr "Throw 檢視預覽"
+
+
+#. Stereo headset Throw interface.
+msgid "Blue is the source desktop. White is the selected region. Pointer or active-window following moves this region. This diagram changes no display settings."
+msgstr "藍色代表來源桌面，白色代表所選區域。跟隨指標或作用中視窗會移動該區域。此示意圖不會變更顯示設定。"
+
+#. Stereo 3D (Sparky Stereo OS)
+msgid "Invalid side by side (full) timing"
+msgstr "無效的並排（全寬）時序"
+
+#. Stereo 3D (Sparky Stereo OS)
+msgid "Invalid stereo depth setting"
+msgstr "無效的立體深度設定"
+
+msgid "Invalid iZ3D option"
+msgstr "無效的 iZ3D 選項"
+
+msgid "Invalid stereo format toggle value"
+msgstr "無效的立體格式切換值"
+
+msgid "Invalid stereo glasses value"
+msgstr "無效的立體眼鏡設定值"
+
+msgid "Invalid stereo pair value"
+msgstr "無效的立體配對設定值"
+
+msgid "Invalid swap eyes value"
+msgstr "無效的左右眼交換設定值"
+
+msgid "Virtual panel configuration could not be applied"
+msgstr "無法套用虛擬面板設定"
+
+msgid "Virtual panel properties are not supported"
+msgstr "不支援虛擬面板屬性"
+
+#. Stereo Throw: the window menu lists the network screens under Throw to.
+#: src/useractions.cpp
+#, kde-format
+msgctxt "@item:inmenu the network screens (Cast devices, phones) a window can be thrown to"
+msgid "Throw &to"
+msgstr "Throw (傳送) 至(&T)"

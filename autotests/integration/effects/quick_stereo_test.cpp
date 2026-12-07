@@ -25,9 +25,11 @@
 #include "window.h"
 #include "workspace.h"
 
+#include <KConfigGroup>
 #include <KWayland/Client/surface.h>
 
 #include <QDir>
+#include <QScopeGuard>
 #include <QQmlComponent>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -145,6 +147,7 @@ private Q_SLOTS:
     void testRendering_data();
     void testRendering();
     void testGeometryAndLimits();
+    void testLimitsFollowTheDisplay();
     void testScanout();
     void testPointer();
 };
@@ -341,6 +344,39 @@ void QuickStereoTest::testGeometryAndLimits()
     view.setStereo(false);
     QCOMPARE(view.geometry(), Rect(40, 20, 96, 64));
     QCOMPARE(view.window()->geometry(), QRect(40, 20, 96, 64));
+}
+
+void QuickStereoTest::testLimitsFollowTheDisplay()
+{
+    // a display whose own depth differs from the reference monitor's (a headset panel, a television): the view's
+    // limits are the output's, the person's limits times the display's factor
+    LogicalOutput *output = workspace()->outputs().front();
+    QuickSceneEffect effect;
+    effect.setStereo(true);
+    QuickSceneView view(&effect, output);
+    options->setStereoPoppedLimit(4);
+    options->setStereoSunkLimit(10);
+    KConfigGroup settings(kwinApp()->config(), QStringLiteral("StereoDepth"));
+    KConfigGroup display = settings.group(output->backendOutput()->uuid());
+    const auto restore = qScopeGuard([&display] {
+        display.deleteEntry("SunkLimit");
+        display.deleteEntry("PoppedLimit");
+        options->updateSettings();
+        options->setStereoPoppedLimit(0);
+        options->setStereoSunkLimit(0);
+    });
+    display.writeEntry("SunkLimit", 20.0);
+    display.writeEntry("PoppedLimit", 12.0);
+    options->updateSettings();
+    options->setStereoPoppedLimit(4);
+    options->setStereoSunkLimit(10);
+    QCOMPARE(StereoDepth::sunkFactor(output), 2.0);
+    QCOMPARE(StereoDepth::poppedFactor(output), 3.0);
+    QCOMPARE(StereoDepth::sunkLimit(output), 20.0);
+    QCOMPARE(StereoDepth::poppedLimit(output), 12.0);
+    QCOMPARE(view.size(), s_outputSize);
+    QCOMPARE(view.stereoSunk(), 20.0 * s_outputSize.width() / 1920);
+    QCOMPARE(view.stereoPopped(), 12.0 * s_outputSize.width() / 1920);
 }
 
 void QuickStereoTest::testScanout()

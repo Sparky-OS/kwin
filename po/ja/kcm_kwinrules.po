@@ -1014,3 +1014,16 @@ msgstr "(%1, %2)"
 msgctxt "(x, y) coordinates separator in size/position"
 msgid "x"
 msgstr "x"
+
+msgid "None (2D)"
+msgstr "なし (2D)"
+
+msgid "Side by side (full), left eye first"
+msgstr "サイドバイサイド(フル)、左目が先"
+
+msgid "Stereo content"
+msgstr "ステレオコンテンツ"
+
+msgctxt "@info:tooltip"
+msgid "The window's picture holds two views, one for each eye. In a 3D mode each view goes to its eye, with anaglyph the two are mixed, and otherwise the left view is shown."
+msgstr "ウィンドウの画像には、左右の目に対応する 2 つのビューがあります。3D モードでは各ビューを対応する目に表示します。アナグリフでは両方を合成し、それ以外では左のビューを表示します。"

@@ -6,7 +6,7 @@
     SPDX-License-Identifier: MIT-CMU
     ]]></copyright>
 
-<interface name="kde_stereo_content_manager_v1" version="5">
+<interface name="kde_stereo_content_manager_v1" version="7">
   <description summary="declare stereo content of surfaces">
     A program tells the compositor that a surface's picture holds two
     views packed full side by side, with the left view first.
@@ -15,7 +15,8 @@
 
     Since version 3, a program may also follow a surface's desktop depth
     with get_depth, to draw the elements inside the surface at their own
-    depths.
+    depths; since version 7 it is also told the user's element limit, the
+    step of depth inside a window.
 
     Clients may use this protocol to declare stereo content. The version 1
     wire values are stable; future requests must use a new interface version.
@@ -52,7 +53,7 @@
   </request>
 </interface>
 
-<interface name="kde_stereo_content_v1" version="5">
+<interface name="kde_stereo_content_v1" version="7">
   <description summary="stereo content declaration of one surface">
     The declaration of one surface, created with
     kde_stereo_content_manager_v1.create.
@@ -68,6 +69,7 @@
 
     Version 3 changes nothing in this interface.
     Version 4 adds a double-buffered native source rectangle for each view.
+    Versions 5 to 7 change nothing in this interface.
   </description>
 
   <enum name="error">
@@ -125,7 +127,7 @@
   </request>
 </interface>
 
-<interface name="kde_stereo_depth_v1" version="5">
+<interface name="kde_stereo_depth_v1" version="7">
   <description summary="desktop depth of one surface">
     The compositor shows the desktop's own surfaces at depth levels: the
     active window at the screen, the windows lying behind it sunk, menus,
@@ -148,6 +150,11 @@
     surface at the popped limit and a menu the compositor pops lie at the same
     depth on the same screen. Before version 5 the client reads the user's
     settings itself.
+
+    Since version 7 the compositor also sends the element steps for the
+    surface's selected output (element_limit). A toolkit uses these for
+    elements inside its surface. The desktop depth limits above apply to
+    the desktop's own surfaces.
 
     A surface may have any number of these objects. The depth state is sent
     to each of them. The surface is marked as desktop depth while any of
@@ -193,23 +200,7 @@
     <arg name="output_edges" type="uint" enum="edge" summary="the surface's edges on its output's edge"/>
   </event>
 
-  <event name="depth_limits" since="5">
-    <description summary="The depth limits on the surface's output">
-      Sent after depth_state once the object is created and again whenever
-      either value changes, such as when the surface moves to another output,
-      the output's mode or kind changes, or the user changes the settings.
 
-      sunk and popped are how far behind and in front of the screen the
-      compositor lets anything go on the output the surface mainly sits on,
-      in pixels of a view 1920 wide. They are the user's limits built on the
-      output's display: a headset gets more separation, a framed 3D screen
-      less (the display's kind and physical size, libstereo-policy). A
-      surface scales them to its own view's width, and nothing it draws
-      reaches beyond them.
-    </description>
-    <arg name="sunk" type="fixed" summary="the sunk limit, pixels of a view 1920 wide"/>
-    <arg name="popped" type="fixed" summary="the popped limit, pixels of a view 1920 wide"/>
-  </event>
 
   <request name="set_desktop_depth">
     <description summary="Mark the surface's pair as the desktop's own depth">
@@ -249,6 +240,63 @@
       wl_surface commit.
     </description>
   </request>
+
+  <event name="depth_limits" since="5">
+    <description summary="The depth limits on the surface's output">
+      Sent after depth_state once the object is created and again whenever
+      either value changes, such as when the surface moves to another output,
+      the output's mode or kind changes, or the user changes the settings.
+
+      sunk and popped are how far behind and in front of the screen the
+      compositor lets anything go on the output the surface mainly sits on,
+      in pixels of a view 1920 wide. They are the user's limits built on the
+      output's display: a headset gets more separation, a framed 3D screen
+      less (the display's kind and physical size, libstereo-policy). A
+      surface uses the limits for that screen through the shared
+      stereo_depth_limits_for_buffer conversion, never by its own width.
+      Since version 6, output_width is sent immediately before every
+      depth_limits event. Together they describe the same selected output.
+      The compositor sends both again when that output or its pixel width
+      changes, even when sunk and popped stay the same.
+    </description>
+    <arg name="sunk" type="fixed" summary="the sunk limit, pixels of a view 1920 wide"/>
+    <arg name="popped" type="fixed" summary="the popped limit, pixels of a view 1920 wide"/>
+  </event>
+
+  <event name="output_width" since="6">
+    <description summary="Pixel width of the output the limits are for">
+      Sent immediately before each depth_limits event to resources of
+      version 6 or newer. The width is the pixel width of one view of the
+      output the surface mainly sits on, the same output as the following
+      limits. It is independent of the surface, window and buffer sizes.
+      Zero means the surface has no selected output with a known pixel width.
+
+      One separation setting, centralized, tailored to the screen, not to
+      the element size: the person's choice, built on the display. Clients
+      pass this width and the following limits to the shared buffer-pixel
+      conversion; they never rescale depth by their own window's width.
+    </description>
+    <arg name="width" type="uint" summary="selected output width in pixels per view, or zero"/>
+  </event>
+
+  <event name="element_limit" since="7">
+    <description summary="The element limit on the surface's output">
+      Sent to resources of version 7 or newer immediately before
+      output_width, so before every depth_limits event, and whenever the
+      value changes; depth_limits ends the group, and all three describe the
+      same selected output.
+
+      behind and in_front are the non-negative distances an element may lie
+      behind or in front of what it lies on. They are the user's element
+      limit multiplied by the selected output's sunk and popped factors,
+      respectively, in pixels of a view 1920 wide. Zero disables movement
+      in that direction. Clients convert the steps to buffer pixels the
+      same way as depth_limits, using the selected output width.
+    </description>
+    <arg name="behind" type="fixed" summary="distance behind, pixels of a view 1920 wide"/>
+    <arg name="in_front" type="fixed" summary="distance in front, pixels of a view 1920 wide"/>
+  </event>
+
 </interface>
 
 </protocol>

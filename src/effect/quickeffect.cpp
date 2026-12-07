@@ -84,6 +84,10 @@ public:
     bool running = false;
     bool viewCachingEnabled = false;
     bool stereo = false;
+    QList<LogicalOutput *> screens;
+    bool screensChosen = false;
+    bool exclusive = true;
+    bool grabbed = false;
 };
 
 bool QuickSceneEffectPrivate::isItemOnScreen(QQuickItem *item, LogicalOutput *screen) const
@@ -153,14 +157,16 @@ LogicalOutput *QuickSceneView::screen() const
     return m_screen;
 }
 
+// The output's limits (the person's limits times the display's factor, pixels of a view 1920 wide) in pixels of
+// this view: a headset panel or a television gets its own depth, as every other layer of the desktop on it does.
 qreal QuickSceneView::stereoPopped() const
 {
-    return StereoDepth::poppedLimit(geometry().width());
+    return StereoDepth::poppedLimit(m_screen) * geometry().width() / 1920.0;
 }
 
 qreal QuickSceneView::stereoSunk() const
 {
-    return StereoDepth::sunkLimit(geometry().width());
+    return StereoDepth::sunkLimit(m_screen) * geometry().width() / 1920.0;
 }
 
 bool QuickSceneView::isDirty() const
@@ -215,6 +221,14 @@ QuickSceneEffect::QuickSceneEffect(QObject *parent)
     : Effect(parent)
     , d(new QuickSceneEffectPrivate)
 {
+    if (effects) {
+        // a chosen output that goes leaves the list also while the effect is not running
+        connect(effects, &EffectsHandler::screenRemoved, this, [this](LogicalOutput *screen) {
+            if (!d->running && d->screensChosen && d->screens.removeAll(screen)) {
+                Q_EMIT screensChanged();
+            }
+        });
+    }
 }
 
 QuickSceneEffect::~QuickSceneEffect()
@@ -293,6 +307,94 @@ void QuickSceneEffect::setStereo(bool stereo)
         clearCachedViews();
         Q_EMIT stereoChanged();
     }
+}
+
+QList<LogicalOutput *> QuickSceneEffect::screens() const
+{
+    return d->screens;
+}
+
+void QuickSceneEffect::setScreens(const QList<LogicalOutput *> &screens)
+{
+    if (d->screensChosen && d->screens == screens) {
+        return;
+    }
+    d->screens = screens;
+    d->screensChosen = true;
+    updateScreens();
+    Q_EMIT screensChanged();
+}
+
+void QuickSceneEffect::resetScreens()
+{
+    if (!d->screensChosen) {
+        return;
+    }
+    d->screens.clear();
+    d->screensChosen = false;
+    updateScreens();
+    Q_EMIT screensChanged();
+}
+
+void QuickSceneEffect::updateScreens()
+{
+    if (!d->running) {
+        return;
+    }
+    const QList<LogicalOutput *> wanted = screensDrawnOn();
+    std::vector<LogicalOutput *> leaving;
+    for (const auto &[screen, view] : d->views) {
+        if (!wanted.contains(screen)) {
+            leaving.push_back(screen);
+        }
+    }
+    for (const auto &[screen, incubator] : d->incubators) {
+        if (!wanted.contains(screen) && std::find(leaving.begin(), leaving.end(), screen) == leaving.end()) {
+            leaving.push_back(screen);
+        }
+    }
+    for (LogicalOutput *screen : leaving) {
+        effects->addRepaint(screen->geometry());
+        removeScreen(screen);
+    }
+    for (LogicalOutput *screen : wanted) {
+        if (!d->views.contains(screen) && !d->incubators.contains(screen)) {
+            addScreen(screen);
+        }
+    }
+}
+
+bool QuickSceneEffect::isExclusive() const
+{
+    return d->exclusive;
+}
+
+void QuickSceneEffect::setExclusive(bool exclusive)
+{
+    if (isRunning()) {
+        qWarning() << "Cannot change QuickSceneEffect.exclusive while running";
+        return;
+    }
+    if (d->exclusive != exclusive) {
+        d->exclusive = exclusive;
+        Q_EMIT exclusiveChanged();
+    }
+}
+
+bool QuickSceneEffect::drawsOn(LogicalOutput *screen) const
+{
+    return !d->screensChosen || d->screens.contains(screen);
+}
+
+QList<LogicalOutput *> QuickSceneEffect::screensDrawnOn() const
+{
+    QList<LogicalOutput *> screens;
+    for (LogicalOutput *screen : effects->screens()) {
+        if (drawsOn(screen)) {
+            screens.append(screen);
+        }
+    }
+    return screens;
 }
 
 void QuickSceneEffect::clearCachedViews()
@@ -468,9 +570,10 @@ void QuickSceneEffect::setViewCachingEnabled(bool enabled)
 
 void QuickSceneEffect::prePaintScreen(ScreenPrePaintData &data)
 {
-    data.mask |= PAINT_SCREEN_TRANSFORMED;
-
     const auto it = d->views.find(data.screen);
+    if (it != d->views.end() || !d->screensChosen) {
+        data.mask |= PAINT_SCREEN_TRANSFORMED;
+    }
     if (it != d->views.end()) {
         const auto &screenView = it->second;
         if (screenView->isDirty()) {
@@ -499,12 +602,17 @@ QVariantMap QuickSceneEffect::initialProperties(LogicalOutput *screen)
 
 void QuickSceneEffect::handleScreenAdded(LogicalOutput *screen)
 {
-    addScreen(screen);
+    if (drawsOn(screen)) {
+        addScreen(screen);
+    }
 }
 
 void QuickSceneEffect::handleScreenRemoved(LogicalOutput *screen)
 {
     removeScreen(screen);
+    if (d->screensChosen && d->screens.removeAll(screen)) {
+        Q_EMIT screensChanged();
+    }
 }
 
 void QuickSceneEffect::addScreen(LogicalOutput *screen)
@@ -556,7 +664,7 @@ void QuickSceneEffect::removeScreen(LogicalOutput *screen)
 
 void QuickSceneEffect::startInternal()
 {
-    if (effects->activeFullScreenEffect()) {
+    if (d->exclusive && effects->activeFullScreenEffect()) {
         return;
     }
 
@@ -591,20 +699,25 @@ void QuickSceneEffect::startInternal()
         return;
     }
 
-    if (!effects->grabKeyboard(this)) {
-        return;
+    if (d->exclusive) {
+        if (!effects->grabKeyboard(this)) {
+            return;
+        }
+
+        effects->startMouseInterception(this, Qt::ArrowCursor);
+
+        effects->setActiveFullScreenEffect(this);
+        d->grabbed = true;
     }
-
-    effects->startMouseInterception(this, Qt::ArrowCursor);
-
-    effects->setActiveFullScreenEffect(this);
     d->running = true;
 
     // Install an event filter to monitor cursor shape changes.
-    qApp->installEventFilter(this);
+    if (d->grabbed) {
+        qApp->installEventFilter(this);
+    }
 
     if (d->viewCachingEnabled && !d->views.empty()) {
-        const QList<LogicalOutput *> screens = effects->screens();
+        const QList<LogicalOutput *> screens = screensDrawnOn();
         const QSet<LogicalOutput *> currentScreens(screens.begin(), screens.end());
 
         // Remove cached views for screens that no longer exist
@@ -629,7 +742,7 @@ void QuickSceneEffect::startInternal()
         }
     } else {
         // If view caching isn't enabled, create for each screen
-        const QList<LogicalOutput *> screens = effects->screens();
+        const QList<LogicalOutput *> screens = screensDrawnOn();
         for (LogicalOutput *screen : screens) {
             addScreen(screen);
         }
@@ -665,10 +778,13 @@ void QuickSceneEffect::stopInternal()
     }
 
     d->running = false;
-    qApp->removeEventFilter(this);
-    effects->ungrabKeyboard();
-    effects->stopMouseInterception(this);
-    effects->setActiveFullScreenEffect(nullptr);
+    if (d->grabbed) {
+        d->grabbed = false;
+        qApp->removeEventFilter(this);
+        effects->ungrabKeyboard();
+        effects->stopMouseInterception(this);
+        effects->setActiveFullScreenEffect(nullptr);
+    }
     effects->addRepaintFull();
 }
 

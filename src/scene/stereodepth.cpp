@@ -409,8 +409,11 @@ static bool displayDepth(const LogicalOutput *output, stereo_policy_depth *depth
         return false;
     }
     const QSize mm = output->physicalSize();
+    const auto [sunkOverride, poppedOverride] = options->stereoDisplayDepthOverrides(output->backendOutput()->uuid());
     if (mm.isEmpty()) {
-        return false;
+        depth->sunk_px = sunkOverride > 0 ? sunkOverride : s_referenceSunk;
+        depth->popped_px = poppedOverride > 0 ? poppedOverride : s_referencePopped;
+        return true;
     }
     const OutputModeline::Flags flags = output->backendOutput()->currentMode()->flags();
     int kind = STEREO_POLICY_DISPLAY_FRAMED;
@@ -419,9 +422,8 @@ static bool displayDepth(const LogicalOutput *output, stereo_policy_depth *depth
     } else if (flags & OutputModeline::Flag::VirtualStereo) {
         kind = STEREO_POLICY_DISPLAY_HEADSET;
     }
-    // The person's choice is the limits themselves, with the factor on top of them: strength 100 and no override, so
-    // the library returns the display's own depth.
-    return stereo_policy_display_depth(kind, mm.width(), mm.height(), 100, 0, 0, depth) == 0 && depth->size_known;
+    // The shared policy returns the display's reference depths, including any directional override.
+    return stereo_policy_display_depth(kind, mm.width(), mm.height(), 100, sunkOverride, poppedOverride, depth) == 0;
 }
 
 qreal StereoDepth::popupBorder(const LogicalOutput *output)
@@ -506,6 +508,12 @@ qreal StereoDepth::sunkLimit(const LogicalOutput *output)
 qreal StereoDepth::poppedLimit(const LogicalOutput *output)
 {
     return options->stereoPoppedLimit() * poppedFactor(output);
+}
+
+std::pair<qreal, qreal> StereoDepth::elementLimit(const LogicalOutput *output)
+{
+    const qreal limit = std::max(0.0, options->stereoElementLimit());
+    return {limit * sunkFactor(output), limit * poppedFactor(output)};
 }
 
 qreal StereoDepth::coveredDepth(const RectF &area, const Window *window)

@@ -20,7 +20,7 @@ class WindowScreenCastSource : public ScreenCastSource
     Q_OBJECT
 
 public:
-    explicit WindowScreenCastSource(Window *window);
+    explicit WindowScreenCastSource(Window *window, bool stereo = false);
     ~WindowScreenCastSource() override;
 
     quint32 drmFormat() const override;
@@ -31,7 +31,6 @@ public:
     void setRenderCursor(bool enable) override;
     Region render(GLFramebuffer *target, const Region &bufferDamage) override;
     Region render(QImage *target, const Region &bufferDamage) override;
-    std::chrono::nanoseconds clock() const override;
 
     void resume() override;
     void pause() override;
@@ -42,6 +41,7 @@ public:
     RectF mapFromGlobal(const RectF &rect) const override;
 
 private:
+    Region renderView(GLFramebuffer *target);
     void add(Window *window);
     void watch(Window *window);
     void unwatch(Window *window);

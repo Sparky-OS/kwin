@@ -4444,3 +4444,94 @@ msgstr ""
 #, kde-format
 msgid "Xwayland has crashed"
 msgstr "Xwayland ha fallado"
+
+msgid "Blue is the source desktop. White is the selected region. Pointer or active-window following moves this region. This diagram changes no display settings."
+msgstr "El azul es el escritorio de origen. El blanco es la región seleccionada. El seguimiento del puntero o de la ventana activa mueve esta región. Este diagrama no cambia ningún ajuste de pantalla."
+
+msgid "Center the active window in the headset view"
+msgstr "Centrar la ventana activa en la vista del casco"
+
+msgid "Fit the whole desktop"
+msgstr "Ajustar todo el escritorio"
+
+msgid "Follow the pointer"
+msgstr "Seguir el puntero"
+
+msgid "Full height with panning"
+msgstr "Altura completa con desplazamiento"
+
+msgid "Headset:"
+msgstr "Casco:"
+
+msgid "Horizontal center:"
+msgstr "Centro horizontal:"
+
+msgid "Invalid iZ3D option"
+msgstr "Opción de iZ3D no válida"
+
+msgid "Invalid side by side (full) timing"
+msgstr "Temporización de lado a lado (completo) no válida"
+
+msgid "Invalid stereo depth setting"
+msgstr "Ajuste de profundidad estéreo no válido"
+
+msgid "Invalid stereo format toggle value"
+msgstr "Valor no válido para el selector de formato estéreo"
+
+msgid "Invalid stereo glasses value"
+msgstr "Valor no válido para el ajuste de gafas 3D"
+
+msgid "Invalid stereo pair value"
+msgstr "Valor no válido para el par estéreo"
+
+msgid "Invalid swap eyes value"
+msgstr "Valor no válido para el intercambio de los ojos"
+
+msgid "Mirrored view:"
+msgstr "Vista reflejada:"
+
+msgid "Preview the view size…"
+msgstr "Vista previa del tamaño de la vista…"
+
+msgid "Standalone display and KDE scale…"
+msgstr "Pantalla independiente y escala de KDE…"
+
+msgid "Start Throwing to a headset, then open this window again."
+msgstr "Inicie Throw (lanzar) hacia un visor y vuelva a abrir esta ventana."
+
+msgid "The Throw view could not be saved. Check that the headset is still connected."
+msgstr "No se pudo guardar la vista de Throw. Compruebe que el visor siga conectado."
+
+msgid "These settings affect the headset’s mirrored Throw view. The real monitor and its windows keep their placement."
+msgstr "Estos ajustes afectan a la vista duplicada de Throw en el visor. El monitor físico y sus ventanas conservan su posición."
+
+msgid "Throw view"
+msgstr "Vista de Throw (lanzar)"
+
+msgid "Throw view preview"
+msgstr "Vista previa de la vista de Throw"
+
+msgid "Throw view saved."
+msgstr "Se guardó la vista de Throw."
+
+msgid "Vertical center:"
+msgstr "Centro vertical:"
+
+msgid "Virtual panel configuration could not be applied"
+msgstr "No se ha podido aplicar la configuración del panel virtual"
+
+msgid "Virtual panel properties are not supported"
+msgstr "Las propiedades del panel virtual no son compatibles"
+
+msgid "Zoom a region"
+msgstr "Ampliar una región"
+
+msgid "Zoom:"
+msgstr "Ampliación:"
+
+#. Stereo Throw: the window menu lists the network screens under Throw to.
+#: src/useractions.cpp
+#, kde-format
+msgctxt "@item:inmenu the network screens (Cast devices, phones) a window can be thrown to"
+msgid "Throw &to"
+msgstr "Throw (lanzar) &a"

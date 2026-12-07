@@ -1,0 +1,106 @@
+# Translation of kcm_kwinstereodepth.po into zh_TW.
+# The 3D Depth settings page of Sparky Stereo OS.
+msgid ""
+msgstr ""
+"Project-Id-Version: kcm_kwinstereodepth\n"
+"PO-Revision-Date: 2026-10-16 03:00-0300\n"
+"Last-Translator: Sparky Stereo OS\n"
+"Language-Team: zh_TW\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: ui/main.qml
+msgid "How far the desktop's windows and menus reach behind and in front of the screen on a display in one of its 3D modes. The values are the distance between what the two eyes see, in pixels on a screen 1920 pixels wide, and grow and shrink with the screen. Zero switches that side off."
+msgstr "在處於 3D 模式的顯示器上，桌面的視窗和選單向螢幕後方和前方延伸多遠。數值是兩隻眼睛所見畫面之間的距離，以寬 1920 像素螢幕上的像素計，並隨螢幕大小增減。設為零則關閉該側。"
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Background depth:"
+msgstr "背景深度："
+
+#: ui/main.qml
+msgctxt "@label no depth"
+msgid "Off"
+msgstr "關"
+
+#: ui/main.qml
+#, kde-format
+msgctxt "@label pixels"
+msgid "%1 pixel"
+msgid_plural "%1 pixels"
+msgstr[0] "%1 像素"
+
+#: ui/main.qml
+msgid "Inactive windows and the wallpaper sink behind the screen by up to this much. More depth: the background drifts further apart."
+msgstr "非作用中視窗和桌布最多下沉到螢幕後方這麼遠。深度越大，背景的兩幅畫面分得越開。"
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Pop-out:"
+msgstr "彈出："
+
+#: ui/main.qml
+msgctxt "@label no pop-out"
+msgid "Off"
+msgstr "關"
+
+#: ui/main.qml
+msgid "Menus, dialogs and tooltips of the active window come forward by up to this much. More pop-out: things near the screen's edges and long reading get harder."
+msgstr "作用中視窗的選單、對話框和工具提示最多向前彈出這麼遠。彈出越多，螢幕邊緣附近的內容和長時間閱讀就越吃力。"
+
+#: ui/main.qml
+msgid "How far the desktop's effects reach while they play, in the same pixels. Effects may be bolder than where the windows sit, so these are separate. Zero keeps an effect flat on that side."
+msgstr "桌面特效播放時能延伸多遠，單位相同。特效可以比視窗所在的位置更大膽，所以單獨設定。設為零則特效在該側保持平面。"
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Effects, behind the screen:"
+msgstr "特效（螢幕後方）："
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Effects, in front of the screen:"
+msgstr "特效（螢幕前方）："
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+#, kde-format
+msgctxt "@info %1 is a number of pixels, %2 how many of them at each side"
+msgid "%1 pixel of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgid_plural "%1 pixels of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgstr[0] "下沉效果將使桌布寬度損失 %1 像素，每側 %2 像素。"
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+#, kde-format
+msgctxt "@info %1 is a number of pixels, %2 how many of them at each side, %3 a screen's name"
+msgid "%3: %1 pixel of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgid_plural "%3: %1 pixels of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgstr[0] "%3：下沉效果將使桌布寬度損失 %1 像素，每側 %2 像素。"
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+msgctxt "@info"
+msgid "Videos with pop effects are not expected to be comfortable with widgets or other things over it."
+msgstr "帶有彈出效果的影片上若有元件或其他內容，觀看起來預計不會舒適。"
+
+msgid "Menus, tooltips and notifications on a screen that shows 3D keep at least this far from the screen's edges, so a popped-out menu is never cut by the edge."
+msgstr "在顯示 3D 內容的螢幕上，選單、工具提示與通知和螢幕邊緣至少保持這段距離，以免凸出螢幕的選單被邊緣裁切。"
+
+msgctxt "@label no border"
+msgid "Off"
+msgstr "關閉"
+
+msgctxt "@label:slider"
+msgid "Popup border:"
+msgstr "彈出項目邊距："
+
+msgctxt "@label:textbox"
+msgid "Element limit:"
+msgstr "元素深度上限："
+
+msgid "Sets how far parts inside a window move in depth, for example a page over its desk or a button over its panel. Zero keeps them flat."
+msgstr "設定視窗內各部分在深度方向上的移動距離，例如頁面相對於底板、按鈕相對於面板的距離。設為零時，這些部分維持平面顯示。"

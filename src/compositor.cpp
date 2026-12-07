@@ -43,6 +43,7 @@
 #include "scene/windowitem.h"
 #include "scene/workspacescene.h"
 #include "utils/common.h"
+#include "utils/stereoreplicaproblems.h"
 #include "utils/envvar.h"
 #include "wayland/surface.h"
 #include "wayland_server.h"
@@ -610,10 +611,43 @@ static void fenceEyeReaders(const StereoEyePair &eyes)
     }
 }
 
+std::shared_ptr<StereoEyePair> Compositor::composedEyes(LogicalOutput *output, bool *hdrContent, bool *cursorVisible) const
+{
+    if (!s_stereoReplicaCopy) {
+        return nullptr;
+    }
+    for (const auto &[loop, view] : m_primaryViews) {
+        if (view->logicalOutput() == output && view->backendOutput() == output->backendOutput()) {
+            const auto eyes = view->layer()->composedEyes();
+            const auto generation = m_eyesGeneration.find(loop);
+            if (!eyes || generation == m_eyesGeneration.end() || generation->second != eyes->generation) {
+                return nullptr;
+            }
+            if (hdrContent) {
+                *hdrContent = view->layer()->eyesHdrContent();
+            }
+            if (cursorVisible) {
+                const auto visible = m_eyesCursorVisible.find(loop);
+                *cursorVisible = visible != m_eyesCursorVisible.end() && visible->second;
+            }
+            return eyes;
+        }
+    }
+    return nullptr;
+}
+
 static bool renderLayer(RenderView *view, LogicalOutput *logicalOutput, BackendOutput *backendOutput, const std::shared_ptr<OutputFrame> &frame, const Region &surfaceDamage, const StereoEyePair *copiedEyes = nullptr, const ColorConversionTable *conversion = nullptr)
 {
+    if (backendOutput && backendOutput->hasStereoEyes()
+        && Compositor::self()->backend()->compositingType() == QPainterCompositing) {
+        setStereoReplicaProblem(backendOutput, StereoReplicaFailure::Renderer);
+        return false;
+    }
     auto beginInfo = view->layer()->beginFrame();
     if (!beginInfo) {
+        if (logicalOutput->hasStereoEyes()) {
+            setStereoReplicaProblem(backendOutput, StereoReplicaFailure::EyeBuffer);
+        }
         return false;
     }
     auto &[renderTarget, repaint] = beginInfo.value();
@@ -631,7 +665,9 @@ static bool renderLayer(RenderView *view, LogicalOutput *logicalOutput, BackendO
                 copied = copyEye(*copiedEyes, true, view, rightInfo->renderTarget, conversion);
                 copies += copied ? 1 : 0;
             } else {
-                qCWarning(KWIN_CORE, "Rendering the right eye failed, showing the left eye in both");
+                setStereoReplicaProblem(backendOutput, StereoReplicaFailure::EyeBuffer);
+                qCWarning(KWIN_CORE, "Copying the right eye failed; not presenting a flat stereo copy");
+                return false;
             }
         }
         if (copied) {
@@ -660,14 +696,21 @@ static bool renderLayer(RenderView *view, LogicalOutput *logicalOutput, BackendO
             renderer->setStereoEye(StereoEye::Right);
             view->paint(rightInfo->renderTarget, view->renderOffset(), rightDamage);
         } else {
-            qCWarning(KWIN_CORE, "Rendering the right eye failed, showing the left eye in both");
+            renderer->setStereoEye(StereoEye::None);
+            setStereoReplicaProblem(backendOutput, StereoReplicaFailure::EyeBuffer);
+            qCWarning(KWIN_CORE, "Rendering the right eye failed; not presenting a flat stereo copy");
+            return false;
         }
         renderer->setStereoEye(StereoEye::None);
     } else {
         ItemRenderer *renderer = kwinApp()->scene()->renderer();
         qCDebug(KWIN_CORE, "stereo-replica: %s scene pass (one)", backendOutput ? qPrintable(backendOutput->name()) : "");
-        if (backendOutput && !view->layer()->hasStereoEyes() && backendOutput->stereoSwapEyes()) {
-            renderer->setStereoEye(StereoEye::Right);
+        if (backendOutput && !view->layer()->hasStereoEyes()) {
+            if (backendOutput->stereoSwapEyes()) {
+                renderer->setStereoEye(StereoEye::Right);
+            } else if (logicalOutput->hasStereoEyes()) {
+                renderer->setStereoEye(StereoEye::Left);
+            }
         }
         view->paint(renderTarget, view->renderOffset(), bufferDamage);
         renderer->setStereoEye(StereoEye::None);
@@ -998,7 +1041,11 @@ void Compositor::composite(RenderLoop *renderLoop)
             }
             hasReplicas = true;
         }
-        hasReplicasOfThis = s_stereoReplicaCopy && hasReplicas && logicalOutput->backendOutput() == output;
+        hasReplicasOfThis = s_stereoReplicaCopy && hasReplicas && logicalOutput->hasStereoEyes() && logicalOutput->backendOutput() == output;
+        if (logicalOutput->backendOutput() == output) {
+            primaryView->layer()->setEyesWanted(hasReplicasOfThis);
+            primaryView->layer()->setEyesHdrContent(showsHdrContent(primaryView));
+        }
         if (s_stereoReplicaCopy && logicalOutput->backendOutput() != output && sourceView) {
             OutputLayer *const sourceLayer = sourceView->layer();
             OutputLayer *const ownPrimary = findLayer(unusedOutputLayers, OutputLayerType::Primary);
@@ -1021,8 +1068,9 @@ void Compositor::composite(RenderLoop *renderLoop)
     output->setReplicatesEyes(copiedEyes != nullptr);
 
     const bool overlaysAllowed = m_allowOverlaysEnv.value_or(output->recommendsOverlayUse());
-    QList<OutputLayer *> allowedOutputLayers = unusedOutputLayers | std::views::filter([this, renderLoop, overlaysAllowed](OutputLayer *layer) {
-        return (!m_brokenCursors.contains(renderLoop) || layer->type() != OutputLayerType::CursorOnly)
+    QList<OutputLayer *> allowedOutputLayers = unusedOutputLayers | std::views::filter([this, renderLoop, overlaysAllowed, hasReplicasOfThis](OutputLayer *layer) {
+        return (!hasReplicasOfThis || layer->type() == OutputLayerType::Primary)
+            && (!m_brokenCursors.contains(renderLoop) || layer->type() != OutputLayerType::CursorOnly)
             && (overlaysAllowed || layer->type() != OutputLayerType::GenericLayer);
     }) | std::ranges::to<QList>();
     std::ranges::sort(allowedOutputLayers, [](OutputLayer *left, OutputLayer *right) {
@@ -1071,6 +1119,10 @@ void Compositor::composite(RenderLoop *renderLoop)
             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments,
                                                    frame, SetupType::Fallback, toUpdate);
         }
+    }
+
+    if (output->hasStereoEyes() && m_backend->compositingType() == QPainterCompositing) {
+        result = false;
     }
 
     const auto renderLayers = [&]() {
@@ -1169,6 +1221,9 @@ void Compositor::composite(RenderLoop *renderLoop)
     if (hasReplicasOfThis) {
         if (const auto eyes = primaryView->layer()->composedEyes(); eyes && m_eyesGeneration[renderLoop] != eyes->generation) {
             m_eyesGeneration[renderLoop] = eyes->generation;
+            Cursor *cursor = Cursors::self()->currentCursor();
+            m_eyesCursorVisible[renderLoop] = !Cursors::self()->isCursorHidden() && cursor && cursor->source()
+                && !cursor->source()->isBlank() && cursor->isOnOutput(logicalOutput);
             for (const auto &[loop, view] : m_primaryViews) {
                 if (view.get() != primaryView && view->logicalOutput() == logicalOutput && view->backendOutput() != output) {
                     view->addDeviceRepaint(Region::infinite());
@@ -1179,6 +1234,9 @@ void Compositor::composite(RenderLoop *renderLoop)
 
     // the layers have to stay valid until after postPaint, so this needs to happen after it
     if (!result) {
+        if (logicalOutput->hasStereoEyes()) {
+            setStereoReplicaProblem(output, m_backend->compositingType() == QPainterCompositing ? StereoReplicaFailure::Renderer : StereoReplicaFailure::EyeBuffer);
+        }
         qCWarning(KWIN_CORE, "Failed to find a working output layer configuration! Enabled layers:");
         for (const auto &layer : layers) {
             if (!layer.view->layer()->isEnabled()) {
@@ -1187,6 +1245,8 @@ void Compositor::composite(RenderLoop *renderLoop)
             qCWarning(KWIN_CORE) << "src" << layer.view->layer()->sourceRect() << "-> dst" << layer.view->layer()->targetRect();
         }
         output->repairPresentation();
+    } else {
+        setStereoReplicaProblem(output, std::nullopt);
     }
 
     const bool forceRepaintForBrightness = (frame->brightness() && std::abs(*frame->brightness() - output->brightnessSetting()) > 0.001)
@@ -1227,6 +1287,8 @@ void Compositor::addOutput(LogicalOutput *logicalOutput, BackendOutput *backendO
 
 void Compositor::removeOutput(BackendOutput *output)
 {
+    setStereoReplicaProblem(output, std::nullopt);
+    setStereoReplicaProblem(output, std::nullopt, true);
     if (output->isPlaceholder()) {
         return;
     }
@@ -1235,6 +1297,7 @@ void Compositor::removeOutput(BackendOutput *output)
     m_primaryViews.erase(output->renderLoop());
     m_brokenCursors.erase(output->renderLoop());
     m_eyesGeneration.erase(output->renderLoop());
+    m_eyesCursorVisible.erase(output->renderLoop());
 }
 
 void Compositor::assignOutputLayers(LogicalOutput *logicalOutput, BackendOutput *backendOutput)

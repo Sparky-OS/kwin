@@ -94,7 +94,7 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayer::doBeginFrame()
                                     drmOutput()->wireTransfer(drmOutput()->nextState()),
                                     drmOutput()->scale(),
                                     drmOutput()->colorPowerTradeoff(),
-                                    drmOutput()->needsShadowBuffer(),
+                                    drmOutput()->needsShadowBuffer() || eyesWanted(),
                                     m_requiredAlphaBits);
 }
 
@@ -105,7 +105,7 @@ bool EglGbmLayer::doEndFrame(const Region &renderedDeviceRegion, const Region &d
 
 bool EglGbmLayer::hasStereoEyes() const
 {
-    return m_type == OutputLayerType::Primary && drmOutput()->activeStereoLayout() != StereoLayout::None;
+    return m_type == OutputLayerType::Primary && (drmOutput()->activeStereoLayout() != StereoLayout::None || eyesWanted());
 }
 
 void EglGbmLayer::setEyesWanted(bool wanted)
@@ -209,7 +209,7 @@ static const bool s_directScanoutDisabled = environmentVariableBoolValue("KWIN_D
 
 bool EglGbmLayer::earlyScanoutChecks()
 {
-    if (s_directScanoutDisabled) {
+    if (s_directScanoutDisabled || eyesWanted()) {
         return false;
     }
     if (m_type != OutputLayerType::Primary && drmOutput()->shouldDisableNonPrimaryPlanes()) {

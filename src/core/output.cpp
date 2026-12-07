@@ -585,7 +585,7 @@ bool LogicalOutput::isInternal() const
 
 bool LogicalOutput::hasStereoEyes() const
 {
-    return m_backendOutput->hasStereoEyes();
+    return m_backendOutput->hasStereoEyes() || m_stereoReplicas;
 }
 
 uint32_t LogicalOutput::refreshRate() const

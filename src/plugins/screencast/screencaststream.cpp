@@ -134,7 +134,7 @@ void ScreenCastStream::onStreamStateChanged(pw_stream_state old, pw_stream_state
         m_source->pause();
         break;
     case PW_STREAM_STATE_STREAMING:
-        m_lastSent.reset();
+        m_nextDue.reset();
         m_source->resume();
         break;
     case PW_STREAM_STATE_CONNECTING:
@@ -234,6 +234,19 @@ void ScreenCastStream::onStreamParamChanged(uint32_t id, const struct spa_pod *f
     }
 
     spa_format_video_raw_parse(format, &m_videoFormat);
+    if (m_source->fitsStreamSize()) {
+        // Row 1034: the size the consumer asked for (KPipeWire's size request) is the stream's size; the output's
+        // picture is fitted into it (OutputScreenCastSource::renderStereo) and the output itself is never resized.
+        const QSize negotiated(m_videoFormat.size.width, m_videoFormat.size.height);
+        if (!negotiated.isEmpty()) {
+            m_resolution = negotiated;
+        }
+        m_consumerSized = true;
+        const bool asked = m_resolution != m_source->streamSize();
+        qCInfo(KWIN_SCREENCAST) << objectName() << "stream size" << m_resolution << "for an output picture of" << m_source->textureSize()
+                                << (asked ? "(the consumer's own size: each eye fitted into it)" : "(the transmission size: each eye fitted into it)");
+        m_source->setStreamSent(m_resolution);
+    }
     auto modifierProperty = spa_pod_find_prop(format, nullptr, SPA_FORMAT_VIDEO_modifier);
     if (modifierProperty) {
         const uint32_t valueCount = SPA_POD_CHOICE_N_VALUES(&modifierProperty->value);
@@ -246,7 +259,10 @@ void ScreenCastStream::onStreamParamChanged(uint32_t id, const struct spa_pod *f
             receivedModifiers.insert(values[i]);
         }
 
-        if (!m_dmabufParams || m_dmabufParams->width != m_resolution.width() || m_dmabufParams->height != m_resolution.height() || !receivedModifiers.contains(m_dmabufParams->modifier)) {
+        // Row 1034: a renegotiation can bring back the size the stream already has (a consumer that asked for its
+        // size, at a mode change of the output); its modifier is then still a choice and is fixated again.
+        const bool modifierToFixate = modifierProperty->flags & SPA_POD_PROP_FLAG_DONT_FIXATE;
+        if (!m_dmabufParams || modifierToFixate || m_dmabufParams->width != m_resolution.width() || m_dmabufParams->height != m_resolution.height() || !receivedModifiers.contains(m_dmabufParams->modifier)) {
             // DRM_MOD_INVALID should be used as a last option. Do not just remove it it's the only
             // item on the list
             if (receivedModifiers.size() > 1) {
@@ -324,7 +340,7 @@ ScreenCastStream::ScreenCastStream(ScreenCastSource *source, std::shared_ptr<Pip
     : QObject(parent)
     , m_pwCore(pwCore)
     , m_source(source)
-    , m_resolution(source->textureSize())
+    , m_resolution(source->streamSize())
 {
     connect(source, &ScreenCastSource::frame, this, [this]() {
         scheduleRecord(Content::Video);
@@ -399,6 +415,14 @@ spa_fraction ScreenCastStream::framerate() const
     return SPA_FRACTION(0, 1);
 }
 
+std::chrono::nanoseconds ScreenCastStream::frameInterval() const
+{
+    if (m_videoFormat.max_framerate.num == 0) {
+        return std::chrono::nanoseconds::zero();
+    }
+    return std::chrono::nanoseconds(1'000'000'000ull * m_videoFormat.max_framerate.denom / m_videoFormat.max_framerate.num);
+}
+
 uint ScreenCastStream::nodeId()
 {
     return m_pwNodeId;
@@ -412,7 +436,11 @@ uint64_t ScreenCastStream::objectSerial() const
 bool ScreenCastStream::createStream()
 {
     const QByteArray objname = "kwin-screencast-" + objectName().toUtf8();
-    m_pwStream = pw_stream_new(m_pwCore->pwCore, objname, nullptr);
+    auto properties = pw_properties_new(nullptr, nullptr);
+    if (m_source->isStereo()) {
+        pw_properties_set(properties, "kwin.screencast.stereo-layout", "side-by-side-left-first");
+    }
+    m_pwStream = pw_stream_new(m_pwCore->pwCore, objname, properties);
 
     const auto supported = Compositor::self()->backend()->supportedFormats();
     auto itModifiers = supported.constFind(m_source->drmFormat());
@@ -482,6 +510,9 @@ void ScreenCastStream::close()
     disconnect(m_cursor.positionChangedConnection);
     m_cursor.positionChangedConnection = {};
 
+    if (m_source) {
+        m_source->setStreamSent(QSize());
+    }
     m_source.reset();
 
     Q_EMIT closed();
@@ -512,12 +543,10 @@ void ScreenCastStream::scheduleRecord(Contents contents)
         return;
     }
     std::chrono::nanoseconds waitInterval{0};
-    if (m_videoFormat.max_framerate.num != 0 && m_lastSent.has_value()) {
+    if (frameInterval() != std::chrono::nanoseconds::zero() && m_nextDue.has_value()) {
         const auto now = std::chrono::steady_clock::now();
-        const auto frameInterval = std::chrono::nanoseconds(1'000'000'000ull * m_videoFormat.max_framerate.denom / m_videoFormat.max_framerate.num);
-        const auto lastSentAgo = std::chrono::duration_cast<std::chrono::nanoseconds>(now - m_lastSent.value());
-        if (lastSentAgo < frameInterval) {
-            waitInterval = frameInterval - lastSentAgo;
+        if (m_nextDue.value() > now) {
+            waitInterval = std::chrono::duration_cast<std::chrono::nanoseconds>(m_nextDue.value() - now);
         }
     }
     m_pendingFrame.setInterval(waitInterval);
@@ -615,6 +644,10 @@ void ScreenCastStream::record(Contents contents)
 
     spa_meta_sync_timeline *synctmeta = nullptr;
 
+    // Use one timestamp for this record operation. Sample it before video
+    // rendering, readback and buffer synchronization add latency.
+    const auto timestamp = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch());
     Region damage;
     if (effectiveContents & Content::Video) {
         if (auto memfd = dynamic_cast<MemFdScreenCastBuffer *>(buffer)) {
@@ -658,7 +691,7 @@ void ScreenCastStream::record(Contents contents)
     }
 
     addDamage(spa_buffer, damage);
-    addHeader(spa_buffer);
+    addHeader(spa_buffer, timestamp);
 
     if (effectiveContents & Content::Video) {
         spa_data->chunk->flags = SPA_CHUNK_FLAG_NONE;
@@ -668,9 +701,25 @@ void ScreenCastStream::record(Contents contents)
     }
 
     pw_stream_queue_buffer(m_pwStream, pwBuffer);
-    m_lastSent = std::chrono::steady_clock::now();
 
-    resize(m_source->textureSize());
+    const auto now = std::chrono::steady_clock::now();
+    const auto interval = frameInterval();
+    if (!m_nextDue.has_value() || m_nextDue.value() + interval < now) {
+        m_nextDue = now + interval;
+    } else {
+        m_nextDue.value() += interval;
+    }
+
+    if (!m_source->fitsStreamSize()) {
+        resize(m_source->textureSize());
+    } else if (const QSize wanted = m_source->streamSize(); wanted != m_offeredSize) {
+        // Row 1034: the transmission size changed (the person's choice, or automatically the picture's size at a new
+        // mode): offer it; a consumer that asked a size of its own keeps it, any other takes the new size
+        m_offeredSize = wanted;
+        char buffer[2048];
+        auto params = buildFormats(false, buffer);
+        pw_stream_update_params(m_pwStream, params.data(), params.count());
+    }
 }
 
 void ScreenCastStream::bumpBufferAge(ScreenCastBuffer *renderedBuffer)
@@ -696,14 +745,14 @@ void ScreenCastStream::resize(const QSize &resolution)
     pw_stream_update_params(m_pwStream, params.data(), params.count());
 }
 
-void ScreenCastStream::addHeader(spa_buffer *spaBuffer)
+void ScreenCastStream::addHeader(spa_buffer *spaBuffer, std::chrono::nanoseconds timestamp)
 {
     spa_meta_header *spaHeader = (spa_meta_header *)spa_buffer_find_meta_data(spaBuffer, SPA_META_Header, sizeof(spa_meta_header));
     if (spaHeader) {
         spaHeader->flags = 0;
         spaHeader->dts_offset = 0;
         spaHeader->seq = m_sequential++;
-        spaHeader->pts = m_source->clock().count();
+        spaHeader->pts = timestamp.count();
     }
 }
 
@@ -758,6 +807,13 @@ QList<const spa_pod *> ScreenCastStream::buildFormats(bool fixate, char buffer[2
     spa_fraction maxFramerate = SPA_FRACTION(m_source->refreshRate(), 1000);
 
     spa_rectangle resolution = SPA_RECTANGLE(uint32_t(m_resolution.width()), uint32_t(m_resolution.height()));
+    if (m_source->fitsStreamSize()) {
+        // Row 1034: the default offered is the transmission size, not the size the stream has now
+        if (m_offeredSize.isEmpty()) {
+            m_offeredSize = m_source->streamSize();
+        }
+        resolution = SPA_RECTANGLE(uint32_t(m_offeredSize.width()), uint32_t(m_offeredSize.height()));
+    }
 
     QList<const spa_pod *> params;
     if (m_hasDmaBuf) {
@@ -778,7 +834,21 @@ spa_pod *ScreenCastStream::buildFormat(struct spa_pod_builder *b, enum spa_video
     spa_pod_builder_push_object(b, &f[0], SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
     spa_pod_builder_add(b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), 0);
     spa_pod_builder_add(b, SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), 0);
-    spa_pod_builder_add(b, SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(resolution), 0);
+    if (m_source->fitsStreamSize()) {
+        // Row 1034: any size the consumer asks for; the output's own size is the default.
+        const spa_rectangle smallest = SPA_RECTANGLE(2, 1);
+        const spa_rectangle largest = SPA_RECTANGLE(16384, 16384);
+        spa_pod_builder_add(b, SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(resolution, &smallest, &largest), 0);
+    } else {
+        spa_pod_builder_add(b, SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(resolution), 0);
+    }
+    if (m_source->isStereo()) {
+        spa_pod_builder_add(b,
+                            SPA_FORMAT_VIDEO_views, SPA_POD_Int(2),
+                            SPA_FORMAT_VIDEO_multiviewMode, SPA_POD_Id(SPA_VIDEO_MULTIVIEW_MODE_SIDE_BY_SIDE),
+                            SPA_FORMAT_VIDEO_multiviewFlags, SPA_POD_Id(SPA_VIDEO_MULTIVIEW_FLAGS_NONE),
+                            0);
+    }
     spa_pod_builder_add(b, SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(defaultFramerate), 0);
     spa_pod_builder_add(b, SPA_FORMAT_VIDEO_maxFramerate,
                         SPA_POD_CHOICE_RANGE_Fraction(

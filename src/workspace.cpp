@@ -56,6 +56,8 @@
 #include "tiles/tilemanager.h"
 #include "useractions.h"
 #include "utils/envvar.h"
+#include "utils/stereoreplicaproblems.h"
+#include "core/renderbackend.h"
 #include "utils/kernel.h"
 #include "utils/lightsensor.h"
 #include "utils/orientationsensor.h"
@@ -601,7 +603,24 @@ OutputConfigurationError Workspace::applyOutputConfiguration(OutputConfiguration
     }
     auto error = kwinApp()->outputBackend()->applyOutputChanges(config);
     if (error != OutputConfigurationError::None) {
+        for (BackendOutput *output : backendOutputs) {
+            const auto change = config.changeSet(output);
+            qCDebug(KWIN_CORE) << "stereo-replica: rejected configuration" << output->name()
+                              << change->enabled.value_or(output->isEnabled())
+                              << change->replicationSource.value_or(output->replicationSource())
+                              << int(effectiveMode(output).flags());
+            if (change->enabled.value_or(output->isEnabled())
+                && !change->replicationSource.value_or(output->replicationSource()).isEmpty()
+                && (effectiveMode(output).flags() & OutputModeline::AllStereo3D)) {
+                const bool software = Compositor::self() && Compositor::self()->backend()
+                    && Compositor::self()->backend()->compositingType() == QPainterCompositing;
+                setStereoReplicaConfigurationProblem(output, software ? StereoReplicaFailure::Renderer : StereoReplicaFailure::EyeBuffer, effectiveUuid(output));
+            }
+        }
         return error;
+    }
+    for (BackendOutput *output : backendOutputs) {
+        setStereoReplicaConfigurationProblem(output, std::nullopt, output->uuid());
     }
     updateOutputs();
     m_outputConfigStore->storeConfig(backendOutputs, m_lidSwitchTracker->isLidClosed());
@@ -1040,7 +1059,10 @@ void Workspace::removeWindow(Window *window)
     }
     attention_chain.removeAll(window);
     if (window == m_activeWindow) {
-        m_activeWindow = nullptr;
+        // Nothing was activated in its place: the X11 windows go without activateNextWindow() when Xwayland goes away,
+        // and an X11 successor takes the focus only later. Say that no window is active, as for any other change, so
+        // that effects and scripts never keep a window that is gone.
+        setActiveWindow(nullptr);
     }
     if (m_windowKeysWindow == window) {
         setupWindowShortcutDone(false);
@@ -1495,6 +1517,9 @@ void Workspace::updateOutputs()
         } else {
             m_outputs.push_back(*existing);
         }
+        m_outputs.back()->m_stereoReplicas = std::ranges::any_of(availableOutputs, [output](BackendOutput *replica) {
+            return replica->isEnabled() && replica->replicationSource() == output->uuid() && replica->hasStereoEyes();
+        });
         // update geometry
         m_outputs.back()->setData(output->position() - topLeftMostCoordinates, output->viewSize(),
                                   output->refreshRate(), output->transform(), output->scale(),

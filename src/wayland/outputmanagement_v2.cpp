@@ -20,13 +20,14 @@
 #include "qwayland-server-kde-output-management-v2.h"
 
 #include <KLocalizedString>
+#include <QSet>
 #include <cmath>
 #include <optional>
 
 namespace KWin
 {
 
-static const quint32 s_version = 28;
+static const quint32 s_version = 30;
 
 class OutputManagementV2InterfacePrivate : public QtWaylandServer::kde_output_management_v2
 {
@@ -49,6 +50,9 @@ public:
     bool invalid = false;
     OutputConfiguration config;
     QString failureReason;
+    // Row 1034: outputs given a mode and outputs given automatic mode in this configuration (both at once fails)
+    QSet<BackendOutput *> modeSet;
+    QSet<BackendOutput *> automaticModeSet;
 
 protected:
     void kde_output_configuration_v2_enable(Resource *resource, wl_resource *outputdevice, int32_t enable) override;
@@ -90,6 +94,8 @@ protected:
     void kde_output_configuration_v2_set_side_by_side_full_timing(Resource *resource, wl_resource *outputdevice, uint32_t timing) override;
     void kde_output_configuration_v2_set_stereo_depth(Resource *resource, wl_resource *outputdevice, uint32_t source, uint32_t viewingDistance) override;
     void kde_output_configuration_v2_set_stereo_glasses(Resource *resource, wl_resource *outputdevice, uint32_t enabled) override;
+    void kde_output_configuration_v2_set_transmission_size(Resource *resource, wl_resource *outputdevice, uint32_t width, uint32_t height) override;
+    void kde_output_configuration_v2_set_automatic_mode(Resource *resource, wl_resource *outputdevice, uint32_t enabled) override;
     void kde_output_configuration_v2_set_stereo_pair(Resource *resource, wl_resource *outputdevice, wl_resource *partner, uint32_t mode, uint32_t role, uint32_t reflection) override;
     void kde_output_configuration_v2_set_abm_level(Resource *resource, ::wl_resource *outputdevice, uint32_t level) override;
 
@@ -180,6 +186,15 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_mode(Resource *
         }
         change->currentMode = modePtr->modeline();
         change->desiredMode = modePtr->modeline();
+        // Row 1034: a mode set in a configuration is the person's choice and ends automatic mode
+        modeSet.insert(output->handle());
+        if (automaticModeSet.contains(output->handle())) {
+            failureReason = QStringLiteral("%1 was given a mode and automatic mode at once").arg(output->handle()->name());
+            return;
+        }
+        if (output->handle()->capabilities().testFlag(BackendOutput::Capability::AutomaticMode)) {
+            change->automaticMode = false;
+        }
     } else {
         invalid = true;
     }
@@ -635,6 +650,69 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_set_stereo_dept
     } else {
         invalid = true;
     }
+}
+
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_transmission_size(Resource *resource, wl_resource *outputdevice, uint32_t width, uint32_t height)
+{
+    if (invalid) {
+        return;
+    }
+    auto output = OutputDeviceV2Interface::get(outputdevice);
+    if (!output) {
+        invalid = true;
+        return;
+    }
+    BackendOutput *handle = output->handle();
+    const QSize bound = handle->transmissionBound();
+    if (!handle->capabilities().testFlag(BackendOutput::Capability::TransmissionSize)) {
+        failureReason = QStringLiteral("%1 is not sent over a link").arg(handle->name());
+        return;
+    }
+    if ((width == 0) != (height == 0)) {
+        failureReason = QStringLiteral("Invalid transmission size %1x%2").arg(width).arg(height);
+        return;
+    }
+    if (width > uint32_t(bound.width()) || height > uint32_t(bound.height())) {
+        failureReason = QStringLiteral("The transmission size %1x%2 is larger than the panel of %3 (%4x%5)").arg(width).arg(height).arg(handle->name()).arg(bound.width()).arg(bound.height());
+        return;
+    }
+    // two whole eyes side by side
+    if (width % 2) {
+        failureReason = QStringLiteral("Invalid transmission size %1x%2").arg(width).arg(height);
+        return;
+    }
+    config.changeSet(handle)->transmissionSize = QSize(width, height);
+}
+
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_automatic_mode(Resource *resource, wl_resource *outputdevice, uint32_t enabled)
+{
+    if (invalid) {
+        return;
+    }
+    auto output = OutputDeviceV2Interface::get(outputdevice);
+    if (!output) {
+        invalid = true;
+        return;
+    }
+    BackendOutput *handle = output->handle();
+    if (enabled > 1) {
+        failureReason = QStringLiteral("Invalid automatic mode value");
+        return;
+    }
+    if (!handle->capabilities().testFlag(BackendOutput::Capability::AutomaticMode)) {
+        failureReason = QStringLiteral("%1 cannot choose its mode itself").arg(handle->name());
+        return;
+    }
+    if (enabled) {
+        if (modeSet.contains(handle)) {
+            failureReason = QStringLiteral("%1 was given a mode and automatic mode at once").arg(handle->name());
+            return;
+        }
+        automaticModeSet.insert(handle);
+    } else {
+        automaticModeSet.remove(handle);
+    }
+    config.changeSet(handle)->automaticMode = bool(enabled);
 }
 
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_stereo_glasses(Resource *resource, wl_resource *outputdevice, uint32_t enabled)

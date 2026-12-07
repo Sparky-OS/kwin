@@ -10,7 +10,7 @@
     SPDX-License-Identifier: MIT-CMU
     ]]></copyright>
 
-  <interface name="kde_output_device_registry_v2" version="31">
+  <interface name="kde_output_device_registry_v2" version="32">
     <description summary="output devices">
       This interface can be used to list output devices.
 
@@ -52,7 +52,7 @@
     </event>
   </interface>
 
-  <interface name="kde_output_device_v2" version="31">
+  <interface name="kde_output_device_v2" version="32">
     <description summary="output configuration representation">
       An output device describes a display device available to the compositor.
       output_device is similar to wl_output, but focuses on output
@@ -294,6 +294,8 @@
       <entry name="side_by_side_full_timing" value="0x100000" since="28" summary="the timing of side by side (full) 3D modes can be chosen"/>
       <entry name="stereo_depth" value="0x200000" since="28" summary="the depth sent with picture and depth 3D modes can be chosen"/>
       <entry name="stereo_glasses" value="0x400000" since="29" summary="the output can be marked as side by side 3D glasses"/>
+      <entry name="transmission_size" value="0x800000" since="32" summary="the size at which the output's picture is sent over its link can be chosen"/>
+      <entry name="automatic_mode" value="0x1000000" since="32" summary="the compositor can choose the output's mode itself"/>
     </enum>
 
     <event name="capabilities">
@@ -707,9 +709,58 @@
       </description>
       <arg name="enabled" type="uint" summary="0 off, 1 on"/>
     </event>
+    <event name="transmission_size" since="32">
+      <description summary="the size at which the output's picture is sent over its link">
+        An output whose picture is sent over a link to another device (a
+        phone or a headset that shows a virtual output) has two sizes: its
+        mode, the size at which the desktop is drawn, and the size at which
+        its picture is sent. The compositor draws the desktop at the mode and
+        resizes the picture once, by the same factor in both directions, to
+        the size it sends. For a mode whose eyes are side by side the size is
+        the whole picture, both eyes, as the mode's size is. A picture whose
+        shape differs from the size sent is centred in it, the rest black: an
+        eye is never stretched or squeezed.
+
+        width and height are the size the user chose, 0 and 0 for automatic.
+        Automatic sends the picture at its own size, both eyes side by side: a
+        mode whose eyes are side by side gives its own size, a plain mode twice
+        its width, since each eye shows the whole desktop. panel_width and
+        panel_height are the largest picture the device at the other end
+        shows, as the client that made the output declared it: nothing larger
+        is sent, and an automatic size larger than that is scaled down, by one
+        factor, to fit in it. sent_width and sent_height are the size sent now,
+        0 and 0 while nothing is sent; when the stream's consumer asks for a
+        size of its own (an application at the other end that takes only one
+        size), the picture is sent at that size and sent_width and sent_height
+        say so. A new mode does not change the size the user chose.
+
+        Sent when the output has the transmission_size capability.
+      </description>
+      <arg name="width" type="uint" summary="the chosen width, 0 for automatic"/>
+      <arg name="height" type="uint" summary="the chosen height, 0 for automatic"/>
+      <arg name="panel_width" type="uint" summary="the largest width the device shows"/>
+      <arg name="panel_height" type="uint" summary="the largest height the device shows"/>
+      <arg name="sent_width" type="uint" summary="the width sent now"/>
+      <arg name="sent_height" type="uint" summary="the height sent now"/>
+    </event>
+    <event name="automatic_mode" since="32">
+      <description summary="the compositor chooses the output's mode">
+        Whether the compositor chooses the output's mode itself. While on,
+        the compositor selects the mode that suits what the output shows and
+        selects another when that changes: for an output sent to a phone or a
+        headset, the mode of the device's own size while it shows its own
+        desktop, and the mode of the source's size while it replicates
+        another output. Off, the mode stays the one the user chose. The
+        current mode is announced as always; the preferred mode keeps its
+        meaning.
+
+        Sent when the output has the automatic_mode capability.
+      </description>
+      <arg name="enabled" type="uint" summary="0 the user's mode, 1 automatic"/>
+    </event>
   </interface>
 
-  <interface name="kde_output_device_mode_v2" version="31">
+  <interface name="kde_output_device_mode_v2" version="32">
     <description summary="output mode">
       This object describes an output mode.
 

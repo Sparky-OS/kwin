@@ -49,3 +49,15 @@ msgstr "Con pantalla táctil y tableta"
 #, kde-format
 msgid "With Touch, Tablet, and Mouse"
 msgstr "Con pantalla táctil, tableta y ratón"
+
+#. Sparky Stereo OS, the on-screen keyboard shown only in tablet mode (ORDER 567; KWin merge request 8592)
+#: ui/main.qml
+#, kde-format
+msgid "Show automatically:"
+msgstr "Mostrar automáticamente:"
+
+#. Sparky Stereo OS, the on-screen keyboard shown only in tablet mode (ORDER 567; KWin merge request 8592)
+#: ui/main.qml
+#, kde-format
+msgid "Only when in Tablet Mode"
+msgstr "Solo en el modo tableta"

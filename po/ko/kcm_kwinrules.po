@@ -1392,3 +1392,16 @@ msgstr "x"
 
 #~ msgid "&Moving/resizing"
 #~ msgstr "크기 조정/이동(&M)"
+
+msgid "None (2D)"
+msgstr "없음 (2D)"
+
+msgid "Side by side (full), left eye first"
+msgstr "사이드 바이 사이드(전체), 왼쪽 눈 먼저"
+
+msgid "Stereo content"
+msgstr "스테레오 콘텐츠"
+
+msgctxt "@info:tooltip"
+msgid "The window's picture holds two views, one for each eye. In a 3D mode each view goes to its eye, with anaglyph the two are mixed, and otherwise the left view is shown."
+msgstr "창의 그림에는 눈마다 하나씩 두 개의 보기가 들어 있습니다. 3D 모드에서는 각 보기가 해당 눈에 표시되며, 애너글리프에서는 두 보기를 섞고 그 외에는 왼쪽 보기를 표시합니다."

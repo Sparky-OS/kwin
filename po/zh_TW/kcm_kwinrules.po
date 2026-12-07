@@ -1352,3 +1352,16 @@ msgstr "x"
 
 #~ msgid "org.kde.kwin"
 #~ msgstr "org.kde.kwin"
+
+msgid "None (2D)"
+msgstr "無（2D）"
+
+msgid "Side by side (full), left eye first"
+msgstr "並排（全寬），左眼優先"
+
+msgid "Stereo content"
+msgstr "立體內容"
+
+msgctxt "@info:tooltip"
+msgid "The window's picture holds two views, one for each eye. In a 3D mode each view goes to its eye, with anaglyph the two are mixed, and otherwise the left view is shown."
+msgstr "視窗影像有兩個視圖，每隻眼睛各一個。在 3D 模式下，各視圖分別呈現給對應的眼睛。色差模式會混合兩個視圖，其餘模式則顯示左視圖。"

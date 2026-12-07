@@ -7,6 +7,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "drm_egl_layer_surface.h"
+#include "opengl/anaglyphmatrix.h"
 
 #include "config-kwin.h"
 
@@ -132,7 +133,8 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayerSurface::startRendering(cons
     m_surface->currentSlot = slot;
     m_surface->scale = scale;
 
-    if (m_surface->blendingColor != blendingColor
+    if (m_surface->needsShadowBuffer != useShadowBuffer
+        || m_surface->blendingColor != blendingColor
         || m_surface->layerBlendingColor != layerBlendingColor
         || m_surface->iccProfile != iccProfile
         || m_surface->wireColor != wireColor
@@ -291,18 +293,9 @@ static GLVertexBuffer *uploadStereoGeometry(std::span<const RectF> eyes)
     return vbo;
 }
 
-// Dubois least-squares matrices for red/cyan glasses (REEL3D No. 7003): the CRT set as
-// given by Sanders and McAllister, the modern-screen set as given by Zhang and McAllister
-// (coefficients as collected at http://chrisjones.id.au/Dubois/Dubois.html); rows are the
-// output's red, green and blue, columns the eye's.
 static QMatrix4x4 duboisMatrix(StereoLayout layout, bool leftEye)
 {
-    if (layout == StereoLayout::AnaglyphModern) {
-        return leftEye ? QMatrix4x4(0.4154, 0.4710, 0.1669, 0, -0.0458, -0.0484, -0.0257, 0, -0.0547, -0.0615, 0.0128, 0, 0, 0, 0, 0)
-                       : QMatrix4x4(-0.0109, -0.0364, -0.0060, 0, 0.3756, 0.7333, 0.0111, 0, -0.0651, -0.1287, 1.2971, 0, 0, 0, 0, 0);
-    }
-    return leftEye ? QMatrix4x4(0.456, 0.500, 0.176, 0, -0.040, -0.038, -0.016, 0, -0.015, -0.021, -0.005, 0, 0, 0, 0, 0)
-                   : QMatrix4x4(-0.043, -0.088, -0.002, 0, 0.378, 0.734, -0.018, 0, -0.072, -0.113, 1.226, 0, 0, 0, 0, 0);
+    return duboisAnaglyphMatrix(layout == StereoLayout::AnaglyphModern, leftEye);
 }
 
 bool EglGbmLayerSurface::drawAnaglyph(const QSize &fboSize, const Region &repaint)
@@ -620,7 +613,7 @@ bool EglGbmLayerSurface::endRendering(const Region &damagedDeviceRegion, OutputF
     const bool stereo = m_stereoLayout != StereoLayout::None && m_surface->needsShadowBuffer;
     const bool lineAlternative = m_stereoLayout == StereoLayout::LineAlternative && m_surface->needsShadowBuffer;
     const bool pictureAndDepth = isPictureAndDepth(m_stereoLayout) && m_surface->needsShadowBuffer;
-    const Region scanoutDamage = stereo ? Region(Rect(QPoint(), m_surface->gbmSwapchain->size())) : damagedDeviceRegion;
+    const Region scanoutDamage = (stereo || m_shareEyes) ? Region(Rect(QPoint(), m_surface->gbmSwapchain->size())) : damagedDeviceRegion;
     if (m_surface->needsShadowBuffer) {
         const Region deviceRepaint = scanoutDamage | m_surface->damageJournal.accumulate(m_surface->currentSlot->age(), Region::infinite());
         m_surface->damageJournal.add(scanoutDamage);
@@ -701,11 +694,12 @@ bool EglGbmLayerSurface::endRendering(const Region &damagedDeviceRegion, OutputF
                 }
             }
         } else if (const auto vbo = uploadGeometry(repaint, m_surface->gbmSwapchain->size())) {
-            m_surface->currentShadowSlot->texture()->bind();
+            const auto &slot = m_stereoSwapEyes && m_surface->currentRightShadowSlot ? m_surface->currentRightShadowSlot : m_surface->currentShadowSlot;
+            slot->texture()->bind();
             vbo->render(GL_TRIANGLES);
-            m_surface->currentShadowSlot->texture()->unbind();
+            slot->texture()->unbind();
         }
-        if (m_shareEyes && stereo && !pictureAndDepth && !m_surface->iccProfile) {
+        if (m_shareEyes && (stereo || m_surface->currentRightShadowSlot) && !pictureAndDepth && !m_surface->iccProfile) {
             // the eyes stay as they are for outputs that replicate this one: holding the release
             // points keeps the swapchains from reusing the buffers until the pair is let go
             auto eyes = std::make_shared<StereoEyePair>();

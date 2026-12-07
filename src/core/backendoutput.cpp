@@ -17,6 +17,8 @@
 #include <KSharedConfig>
 #include <QJsonArray>
 
+#include <algorithm>
+
 namespace KWin
 {
 
@@ -353,6 +355,42 @@ std::optional<OutputModeline> BackendOutput::initialVirtualMode() const
     return m_information.initialVirtualMode;
 }
 
+// Row 1034: the modes of a split-eye panel. Each desktop size is offered twice: as a split-eye mode, whose picture
+// is two eyes of that size side by side, and as a plain mode, a 2D desktop of that size shown to both eyes. The
+// sizes are the panel's own per eye (one desktop pixel on one panel pixel), 1280x720, the computer's own screens,
+// and the panel's whole size as a plain mode, which phones' screens always had. Every mode runs at the panel's
+// refresh; none is above 16384 pixels wide.
+static QList<std::shared_ptr<OutputMode>> splitEyePanelModes(const VirtualOutputProperties &properties, const std::shared_ptr<OutputMode> &native)
+{
+    using Flag = OutputModeline::Flag;
+    QList<std::shared_ptr<OutputMode>> modes{native};
+    auto add = [&modes, &properties](const QSize &size, OutputModeline::Flags flags) {
+        if (size.isEmpty() || size.width() > 16384 || size.height() > 16384) {
+            return;
+        }
+        // the panel's whole size is already there as a plain mode marked preferred: a size is one mode of each kind
+        const auto kind = flags & ~OutputModeline::Flags(Flag::Preferred);
+        const bool known = std::ranges::any_of(modes, [&](const std::shared_ptr<OutputMode> &mode) {
+            return mode->size() == size && mode->refreshRate() == properties.refreshRate && (mode->flags() & ~OutputModeline::Flags(Flag::Preferred)) == kind;
+        });
+        if (!known) {
+            modes.push_back(std::make_shared<OutputMode>(OutputModeline(size, properties.refreshRate, flags)));
+        }
+    };
+    add(properties.pixelSize, Flag::Preferred);
+    QList<QSize> eyes{QSize(properties.pixelSize.width() / 2, properties.pixelSize.height()), QSize(1280, 720)};
+    for (const QSize &size : properties.screenSizes) {
+        if (!eyes.contains(size)) {
+            eyes.push_back(size);
+        }
+    }
+    for (const QSize &eye : std::as_const(eyes)) {
+        add(QSize(eye.width() * 2, eye.height()), Flag::VirtualStereo | Flag::Stereo3DSideBySideHalf);
+        add(eye, OutputModeline::Flags());
+    }
+    return modes;
+}
+
 void BackendOutput::initializeVirtualOutput(const VirtualOutputProperties &properties)
 {
     const OutputModeline modeline(properties.pixelSize, properties.refreshRate,
@@ -368,7 +406,13 @@ void BackendOutput::initializeVirtualOutput(const VirtualOutputProperties &prope
     information.networked = properties.networked;
     information.initialVirtualMode = modeline;
     if (properties.splitEye) {
-        information.capabilities |= Capability::VirtualStereo;
+        // Row 1034: its picture is sent over a link, at a size of its own, and its mode can be chosen automatically
+        information.capabilities |= Capability::VirtualStereo | Capability::TransmissionSize | Capability::AutomaticMode;
+        information.transmissionBound = properties.pixelSize;
+    } else if (properties.networked) {
+        // a network screen offers the 3D formats and the eye swap a monitor offers: the device behind it
+        // (a television behind a Cast device) takes the packing the person chooses for it
+        information.capabilities |= Capability::VirtualStereo | Capability::StereoSwapEyes;
     }
     setInformation(information);
 
@@ -378,12 +422,66 @@ void BackendOutput::initializeVirtualOutput(const VirtualOutputProperties &prope
     state.scaleSetting = properties.scale;
     state.modes = {mode};
     if (properties.splitEye) {
-        state.modes.push_back(std::make_shared<OutputMode>(OutputModeline(properties.pixelSize, properties.refreshRate, OutputModeline::Flag::Preferred)));
+        state.modes = splitEyePanelModes(properties, mode);
+        state.automaticMode = true;
     }
     state.currentMode = mode;
     state.desiredMode = modeline;
     state.otherStereoFormats = properties.splitEye;
     setState(state);
+}
+
+bool BackendOutput::offersNetworkFormats() const
+{
+    return isNetworked() && !isSplitEyeDisplay();
+}
+
+QList<std::shared_ptr<OutputMode>> BackendOutput::withNetworkFormatModes(const QList<std::shared_ptr<OutputMode>> &modes, bool anaglyph, bool otherStereoFormats)
+{
+    using Flag = OutputModeline::Flag;
+    // the 2D modes stay, the twins are made again from them; a twin already made is kept as the same object
+    QList<std::shared_ptr<OutputMode>> result;
+    QList<std::shared_ptr<OutputMode>> previousTwins;
+    for (const auto &mode : modes) {
+        if (mode->flags() & Flag::VirtualStereo) {
+            previousTwins.append(mode);
+        } else {
+            result.append(mode);
+        }
+    }
+    const auto bases = result;
+    for (const auto &base : bases) {
+        if (base->flags() & Flag::Custom) {
+            continue;
+        }
+        // a monitor's twins under a monitor's conditions (DrmConnector::withVirtualStereoModes); a network screen's
+        // mode is its native raster
+        QList<Flag> layouts;
+        if (otherStereoFormats) {
+            // every packing left eye first: the output's eye swap gives the other order
+            layouts << Flag::Stereo3DSideBySideHalf << Flag::Stereo3DTopAndBottom;
+            // a mode two eyes wide: each eye whole in its half
+            if (isTwoEyesWide(base->size())) {
+                layouts << Flag::Stereo3DSideBySideFull;
+            }
+            // the interleaved packings of a passive panel
+            layouts << Flag::Stereo3DRowsLeftFirst << Flag::Stereo3DColumnsLeftFirst << Flag::Stereo3DCheckerboardLeftFirst;
+            // frame sequential is not offered: a stream sends a frame on damage, not at every refresh, so alternate
+            // frames cannot carry alternate eyes
+        }
+        if (anaglyph) {
+            layouts << Flag::Stereo3DAnaglyphModern << Flag::Stereo3DAnaglyphCrt;
+        }
+        for (const Flag layout : layouts) {
+            const OutputModeline twin(base->size(), base->refreshRate(), Flag::VirtualStereo | layout);
+            if (auto previous = twin.match(previousTwins)) {
+                result.append(previous);
+            } else {
+                result.append(std::make_shared<OutputMode>(twin));
+            }
+        }
+    }
+    return result;
 }
 
 const Edid &BackendOutput::edid() const
@@ -451,6 +549,8 @@ void BackendOutput::applyChanges(const OutputConfiguration &config)
     next.priority = props->priority.value_or(m_state.priority);
     next.deviceOffset = props->deviceOffset.value_or(m_state.deviceOffset);
     next.headsetView = props->headsetView.value_or(m_state.headsetView);
+    next.transmissionSize = props->transmissionSize.value_or(m_state.transmissionSize);
+    next.automaticMode = props->automaticMode.value_or(m_state.automaticMode);
 
     setState(next);
 
@@ -621,6 +721,12 @@ void BackendOutput::setState(const State &state)
     }
     if (oldState.stereoGlasses != state.stereoGlasses) {
         Q_EMIT stereoGlassesChanged();
+    }
+    if (oldState.transmissionSize != state.transmissionSize) {
+        Q_EMIT transmissionSizeChanged();
+    }
+    if (oldState.automaticMode != state.automaticMode) {
+        Q_EMIT automaticModeChanged();
     }
     if (oldState.abmLevel != state.abmLevel) {
         Q_EMIT abmLevelChanged();
@@ -1037,6 +1143,70 @@ bool BackendOutput::otherStereoFormats() const
 bool BackendOutput::stereoGlasses() const
 {
     return m_state.stereoGlasses;
+}
+
+QSize BackendOutput::transmissionSize() const
+{
+    return m_state.transmissionSize;
+}
+
+QSize BackendOutput::transmissionBound() const
+{
+    return m_information.transmissionBound;
+}
+
+QSize BackendOutput::transmissionSent() const
+{
+    return m_transmissionSent;
+}
+
+void BackendOutput::setTransmissionSent(const QSize &size)
+{
+    if (m_transmissionSent != size) {
+        m_transmissionSent = size;
+        Q_EMIT transmissionSentChanged();
+    }
+}
+
+bool BackendOutput::automaticMode() const
+{
+    return m_state.automaticMode;
+}
+
+std::shared_ptr<OutputMode> BackendOutput::automaticVirtualMode(QList<std::shared_ptr<OutputMode>> &modes, const QList<BackendOutput *> &outputs, const QString &replicationSource,
+                                                                const HeadsetView &view) const
+{
+    using Flag = OutputModeline::Flag;
+    if (!isSplitEyeDisplay() || m_information.transmissionBound.isEmpty() || modes.isEmpty()) {
+        return nullptr;
+    }
+    // the panel's own size per eye while it shows its own desktop; the replicated screen's desktop size while it
+    // replicates one
+    QSize eye(m_information.transmissionBound.width() / 2, m_information.transmissionBound.height());
+    if (!replicationSource.isEmpty() && view.mode == HeadsetView::Mode::Fit) {
+        const auto source = std::ranges::find_if(outputs, [&replicationSource](BackendOutput *output) {
+            return output->uuid() == replicationSource;
+        });
+        if (source != outputs.end() && !(*source)->viewSize().isEmpty()) {
+            eye = (*source)->viewSize();
+        }
+    }
+    const uint32_t refresh = m_information.initialVirtualMode ? m_information.initialVirtualMode->refreshRate() : modes.front()->refreshRate();
+    const OutputModeline wanted(QSize(eye.width() * 2, eye.height()), refresh, Flag::VirtualStereo | Flag::Stereo3DSideBySideHalf);
+    if (auto mode = wanted.match(modes)) {
+        return mode;
+    }
+    if (wanted.size().width() > 16384 || wanted.size().height() > 16384) {
+        return nullptr;
+    }
+    // a screen of the computer whose size the list did not have when the panel came: its two modes join the list
+    auto mode = std::make_shared<OutputMode>(wanted);
+    modes.push_back(mode);
+    const OutputModeline plain(eye, refresh, OutputModeline::Flags());
+    if (!plain.match(modes)) {
+        modes.push_back(std::make_shared<OutputMode>(plain));
+    }
+    return mode;
 }
 
 uint32_t BackendOutput::abmLevel() const

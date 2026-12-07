@@ -1,0 +1,109 @@
+# Translation of kcm_kwinstereodepth.po into fr.
+# The 3D Depth settings page of Sparky Stereo OS.
+msgid ""
+msgstr ""
+"Project-Id-Version: kcm_kwinstereodepth\n"
+"PO-Revision-Date: 2026-10-16 03:00-0300\n"
+"Last-Translator: Sparky Stereo OS\n"
+"Language-Team: fr\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#: ui/main.qml
+msgid "How far the desktop's windows and menus reach behind and in front of the screen on a display in one of its 3D modes. The values are the distance between what the two eyes see, in pixels on a screen 1920 pixels wide, and grow and shrink with the screen. Zero switches that side off."
+msgstr "Jusqu'où les fenêtres et les menus du bureau vont derrière et devant l'écran sur un affichage dans l'un de ses modes 3D. Les valeurs sont la distance entre ce que voient les deux yeux, en pixels sur un écran de 1920 pixels de large, et suivent la taille de l'écran. Zéro désactive ce côté."
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Background depth:"
+msgstr "Profondeur de l'arrière-plan :"
+
+#: ui/main.qml
+msgctxt "@label no depth"
+msgid "Off"
+msgstr "Désactivé"
+
+#: ui/main.qml
+#, kde-format
+msgctxt "@label pixels"
+msgid "%1 pixel"
+msgid_plural "%1 pixels"
+msgstr[0] "%1 pixel"
+msgstr[1] "%1 pixels"
+
+#: ui/main.qml
+msgid "Inactive windows and the wallpaper sink behind the screen by up to this much. More depth: the background drifts further apart."
+msgstr "Les fenêtres inactives et le fond d'écran s'enfoncent derrière l'écran jusqu'à cette valeur. Plus de profondeur : les deux images de l'arrière-plan s'écartent davantage."
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Pop-out:"
+msgstr "Avancée :"
+
+#: ui/main.qml
+msgctxt "@label no pop-out"
+msgid "Off"
+msgstr "Désactivé"
+
+#: ui/main.qml
+msgid "Menus, dialogs and tooltips of the active window come forward by up to this much. More pop-out: things near the screen's edges and long reading get harder."
+msgstr "Les menus, boîtes de dialogue et infobulles de la fenêtre active avancent jusqu'à cette valeur. Plus d'avancée : ce qui est près des bords de l'écran et la lecture prolongée deviennent plus pénibles."
+
+#: ui/main.qml
+msgid "How far the desktop's effects reach while they play, in the same pixels. Effects may be bolder than where the windows sit, so these are separate. Zero keeps an effect flat on that side."
+msgstr "Jusqu'où vont les effets du bureau pendant qu'ils se jouent, dans les mêmes pixels. Les effets peuvent être plus audacieux que la place des fenêtres, d'où ces réglages séparés. Zéro garde un effet à plat de ce côté."
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Effects, behind the screen:"
+msgstr "Effets, derrière l'écran :"
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Effects, in front of the screen:"
+msgstr "Effets, devant l'écran :"
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+#, kde-format
+msgctxt "@info %1 is a number of pixels, %2 how many of them at each side"
+msgid "%1 pixel of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgid_plural "%1 pixels of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgstr[0] "%1 pixel de la largeur du fond d'écran sera perdu à cause de l'effet d'enfoncement, %2 de chaque côté."
+msgstr[1] "%1 pixels de la largeur du fond d'écran seront perdus à cause de l'effet d'enfoncement, %2 de chaque côté."
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+#, kde-format
+msgctxt "@info %1 is a number of pixels, %2 how many of them at each side, %3 a screen's name"
+msgid "%3: %1 pixel of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgid_plural "%3: %1 pixels of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgstr[0] "%3 : %1 pixel de la largeur du fond d'écran sera perdu à cause de l'effet d'enfoncement, %2 de chaque côté."
+msgstr[1] "%3 : %1 pixels de la largeur du fond d'écran seront perdus à cause de l'effet d'enfoncement, %2 de chaque côté."
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+msgctxt "@info"
+msgid "Videos with pop effects are not expected to be comfortable with widgets or other things over it."
+msgstr "Les vidéos avec des effets qui sortent de l'écran ne devraient pas être confortables à regarder avec des composants graphiques ou d'autres éléments par-dessus."
+
+msgid "Menus, tooltips and notifications on a screen that shows 3D keep at least this far from the screen's edges, so a popped-out menu is never cut by the edge."
+msgstr "Sur un écran qui affiche la 3D, les menus, infobulles et notifications restent au moins à cette distance des bords de l’écran. Un menu qui ressort ne sera donc pas coupé par le bord."
+
+msgctxt "@label no border"
+msgid "Off"
+msgstr "Désactivé"
+
+msgctxt "@label:slider"
+msgid "Popup border:"
+msgstr "Marge des éléments contextuels :"
+
+msgctxt "@label:textbox"
+msgid "Element limit:"
+msgstr "Limite des éléments :"
+
+msgid "Sets how far parts inside a window move in depth, for example a page over its desk or a button over its panel. Zero keeps them flat."
+msgstr "Règle le déplacement en profondeur des éléments d’une fenêtre, par exemple une page au-dessus de son fond ou un bouton au-dessus de son panneau. Avec zéro, ils restent à plat."

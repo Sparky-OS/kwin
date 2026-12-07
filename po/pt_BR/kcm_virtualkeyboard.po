@@ -62,3 +62,15 @@ msgstr "Com tela sensível ao toque, tablet e mouse"
 
 #~ msgid "Virtual Keyboard"
 #~ msgstr "Teclado virtual"
+
+#. Sparky Stereo OS, the on-screen keyboard shown only in tablet mode (ORDER 567; KWin merge request 8592)
+#: ui/main.qml
+#, kde-format
+msgid "Show automatically:"
+msgstr "Mostrar automaticamente:"
+
+#. Sparky Stereo OS, the on-screen keyboard shown only in tablet mode (ORDER 567; KWin merge request 8592)
+#: ui/main.qml
+#, kde-format
+msgid "Only when in Tablet Mode"
+msgstr "Somente no Modo Tablet"

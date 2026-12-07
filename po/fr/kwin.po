@@ -5647,3 +5647,134 @@ msgstr "XWayland s'est planté."
 
 #~ msgid "Path to save video:"
 #~ msgstr "Emplacement pour enregistrer la vidéo :"
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view"
+msgstr "Vue de Throw (envoyer)"
+
+
+#. Stereo headset Throw interface.
+msgid "Fit the whole desktop"
+msgstr "Ajuster le bureau entier"
+
+
+#. Stereo headset Throw interface.
+msgid "Full height with panning"
+msgstr "Pleine hauteur avec déplacement"
+
+
+#. Stereo headset Throw interface.
+msgid "Zoom a region"
+msgstr "Agrandir une zone"
+
+
+#. Stereo headset Throw interface.
+msgid "Follow the pointer"
+msgstr "Suivre le pointeur"
+
+
+#. Stereo headset Throw interface.
+msgid "Center the active window in the headset view"
+msgstr "Centrer la fenêtre active dans la vue du casque"
+
+
+#. Stereo headset Throw interface.
+msgid "Preview the view size…"
+msgstr "Aperçu de la taille de la vue…"
+
+
+#. Stereo headset Throw interface.
+msgid "Standalone display and KDE scale…"
+msgstr "Écran indépendant et échelle KDE…"
+
+
+#. Stereo headset Throw interface.
+msgid "Headset:"
+msgstr "Casque :"
+
+
+#. Stereo headset Throw interface.
+msgid "Mirrored view:"
+msgstr "Vue en miroir :"
+
+
+#. Stereo headset Throw interface.
+msgid "Zoom:"
+msgstr "Zoom :"
+
+
+#. Stereo headset Throw interface.
+msgid "Horizontal center:"
+msgstr "Centre horizontal :"
+
+
+#. Stereo headset Throw interface.
+msgid "Vertical center:"
+msgstr "Centre vertical :"
+
+
+#. Stereo headset Throw interface.
+msgid "These settings affect the headset’s mirrored Throw view. The real monitor and its windows keep their placement."
+msgstr "Ces réglages agissent sur la vue de Throw dupliquée dans le casque. Le moniteur physique et ses fenêtres gardent leur position."
+
+
+#. Stereo headset Throw interface.
+msgid "Start Throwing to a headset, then open this window again."
+msgstr "Lancez Throw (envoyer) vers un casque, puis rouvrez cette fenêtre."
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view saved."
+msgstr "Vue de Throw enregistrée."
+
+
+#. Stereo headset Throw interface.
+msgid "The Throw view could not be saved. Check that the headset is still connected."
+msgstr "Impossible d’enregistrer la vue de Throw. Vérifiez que le casque est toujours connecté."
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view preview"
+msgstr "Aperçu de la vue de Throw"
+
+
+#. Stereo headset Throw interface.
+msgid "Blue is the source desktop. White is the selected region. Pointer or active-window following moves this region. This diagram changes no display settings."
+msgstr "Le bleu représente le bureau source, le blanc la zone sélectionnée. Le suivi du pointeur ou de la fenêtre active déplace cette zone. Ce schéma ne modifie aucun réglage d’affichage."
+
+#. Stereo 3D (Sparky Stereo OS)
+msgid "Invalid side by side (full) timing"
+msgstr "Synchronisation côte à côte (complet) non valable"
+
+#. Stereo 3D (Sparky Stereo OS)
+msgid "Invalid stereo depth setting"
+msgstr "Réglage de profondeur stéréo non valable"
+
+msgid "Invalid iZ3D option"
+msgstr "Option iZ3D non valable"
+
+msgid "Invalid stereo format toggle value"
+msgstr "Valeur non valable pour le réglage du format stéréoscopique"
+
+msgid "Invalid stereo glasses value"
+msgstr "Valeur non valable pour le réglage des lunettes stéréoscopiques"
+
+msgid "Invalid stereo pair value"
+msgstr "Valeur non valable pour la paire stéréoscopique"
+
+msgid "Invalid swap eyes value"
+msgstr "Valeur non valable pour « Échanger les yeux gauche et droit »"
+
+msgid "Virtual panel configuration could not be applied"
+msgstr "Impossible d’appliquer la configuration du panneau virtuel"
+
+msgid "Virtual panel properties are not supported"
+msgstr "Les propriétés du panneau virtuel ne sont pas prises en charge"
+
+#. Stereo Throw: the window menu lists the network screens under Throw to.
+#: src/useractions.cpp
+#, kde-format
+msgctxt "@item:inmenu the network screens (Cast devices, phones) a window can be thrown to"
+msgid "Throw &to"
+msgstr "Throw (envoyer) &vers"

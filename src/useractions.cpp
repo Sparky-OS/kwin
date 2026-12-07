@@ -32,6 +32,7 @@
 #include "pointer_input.h"
 #include "scripting/scripting.h"
 #include "useractions.h"
+#include "core/backendoutput.h"
 #include "virtualdesktops.h"
 #include "window.h"
 #include "workspace.h"
@@ -73,6 +74,7 @@ UserActionsMenu::UserActionsMenu(QObject *parent)
     , m_menu(nullptr)
     , m_desktopMenu(nullptr)
     , m_screenMenu(nullptr)
+    , m_throwMenu(nullptr)
     , m_activityMenu(nullptr)
     , m_scriptsMenu(nullptr)
     , m_resizeOperation(nullptr)
@@ -305,6 +307,7 @@ void UserActionsMenu::discard()
     m_menu = nullptr;
     m_desktopMenu = nullptr;
     m_screenMenu = nullptr;
+    m_throwMenu = nullptr;
     m_activityMenu = nullptr;
     m_scriptsMenu = nullptr;
 }
@@ -323,11 +326,25 @@ void UserActionsMenu::menuAboutToShow()
     } else {
         initDesktopPopup();
     }
-    if (workspace()->outputs().count() == 1 || (!m_window->isMovable() && !m_window->isMovableAcrossScreens())) {
+    // "Move to Screen" keeps the computer's own screens; the network screens are under "Throw to"
+    const auto outputs = workspace()->outputs();
+    const qsizetype networkScreens = std::ranges::count_if(outputs, [](LogicalOutput *output) {
+        return output->backendOutput()->isNetworked();
+    });
+    const qsizetype ownScreens = outputs.count() - networkScreens;
+    const bool movable = m_window->isMovable() || m_window->isMovableAcrossScreens();
+    const bool onNetworkScreen = m_window->output() && m_window->output()->backendOutput()->isNetworked();
+    if (!movable || ownScreens == 0 || (ownScreens == 1 && !onNetworkScreen)) {
         delete m_screenMenu;
         m_screenMenu = nullptr;
     } else {
         initScreenPopup();
+    }
+    if (!movable || networkScreens == 0) {
+        delete m_throwMenu;
+        m_throwMenu = nullptr;
+    } else {
+        initThrowPopup();
     }
 
     m_menu->setPalette(m_window->palette());
@@ -427,6 +444,21 @@ void UserActionsMenu::initScreenPopup()
     m_menu->insertAction(m_activityMenu ? m_activityMenu->menuAction() : m_minimizeOperation, action);
     action->setText(i18n("Move to &Screen"));
     action->setIcon(QIcon::fromTheme(QStringLiteral("computer")));
+}
+
+void UserActionsMenu::initThrowPopup()
+{
+    if (m_throwMenu) {
+        return;
+    }
+
+    m_throwMenu = new QMenu(m_menu);
+    connect(m_throwMenu, &QMenu::aboutToShow, this, &UserActionsMenu::throwPopupAboutToShow);
+
+    QAction *action = m_throwMenu->menuAction();
+    // right after "Move to Screen", or where it would be
+    m_menu->insertAction(m_activityMenu ? m_activityMenu->menuAction() : m_minimizeOperation, action);
+    action->setText(i18nc("@item:inmenu the network screens (Cast devices, phones) a window can be thrown to", "Throw &to"));
 }
 
 void UserActionsMenu::initActivityPopup()
@@ -547,6 +579,10 @@ void UserActionsMenu::screenPopupAboutToShow()
     const auto outputs = workspace()->outputs();
     for (int i = 0; i < outputs.count(); ++i) {
         LogicalOutput *output = outputs[i];
+        if (output->backendOutput()->isNetworked()) {
+            // a network screen is listed under "Throw to"
+            continue;
+        }
         // assumption: there are not more than 9 screens attached.
         QAction *action = m_screenMenu->addAction(i18nc("@item:inmenu List of all Screens to send a window to. First argument is a number, second the output identifier. E.g. Screen 1 (HDMI1)",
                                                         "Screen &%1 (%2)", (i + 1), output->name()));
@@ -558,6 +594,36 @@ void UserActionsMenu::screenPopupAboutToShow()
         if (m_window && output == m_window->output()) {
             action->setChecked(true);
         }
+        group->addAction(action);
+    }
+}
+
+void UserActionsMenu::throwPopupAboutToShow()
+{
+    if (!m_throwMenu) {
+        return;
+    }
+    m_throwMenu->clear();
+
+    if (!m_window) {
+        return;
+    }
+    m_throwMenu->setPalette(m_window->palette());
+    QActionGroup *group = new QActionGroup(m_throwMenu);
+
+    for (LogicalOutput *output : workspace()->outputs()) {
+        BackendOutput *device = output->backendOutput();
+        if (!device->isNetworked()) {
+            continue;
+        }
+        // the device's own name, as the person knows it
+        QString name = device->model().isEmpty() ? output->name() : device->model();
+        QAction *action = m_throwMenu->addAction(name.replace(QLatin1Char('&'), QLatin1String("&&")));
+        connect(action, &QAction::triggered, this, [this, output]() {
+            m_window->sendToOutput(output);
+        });
+        action->setCheckable(true);
+        action->setChecked(output == m_window->output());
         group->addAction(action);
     }
 }

@@ -35,16 +35,30 @@ static bool isStereo3D(OutputModeline::Flags flags)
     return flags & OutputModeline::AllStereo3D || flags.testFlag(OutputModeline::Flag::VirtualStereo);
 }
 
-// USB-C 3D glasses that take their 3D picture two eyes wide, by the EDID's manufacturer and product.
+// USB-C 3D glasses that take their 3D picture two eyes wide, by the EDID's manufacturer and product. Each entry is
+// the identity of a real EDID read from those glasses; the twin is taken only when the glasses announce a mode two
+// eyes wide under that identity, so in a 2D mode an entry only turns the output's glasses option on.
 // XREAL One Pro: the EDID read from an owner's glasses on 24 Oct 2026 (PnP ID MRG, product 0x4100, the same
 // in the 2D, half, full and Real 3D modes; autotests/integration/data/xreal-one-pro-*.bin). The One and the 1S
 // are not identified yet; the USB product identifiers (0x0435 to 0x043e) belong to the IMU, not to the display.
+// XREAL Air 2 Pro and VITURE Pro XR: published EDIDs of both modes, the same identity in 2D and in Full SBS, which
+// is one 3840x1080 at 60 Hz. The others: published 2D EDIDs, their Full SBS EDID not published yet. Every source
+// is in autotests/integration/data/usb-c-glasses-edids.txt.
 static const struct
 {
     const char *pnpId;
     uint16_t product;
 } s_stereoGlasses[] = {
     {"MRG", 0x4100}, // XREAL One Pro
+    {"MRG", 0x3135}, // XREAL Air 2 Pro
+    {"CVT", 0x3132}, // VITURE Pro XR (the EDID's name is "VITURE")
+    {"MRG", 0x3131}, // Nreal Light
+    {"MRG", 0x3132}, // XREAL Air (Nreal Air)
+    {"VIT", 0x0120}, // VITURE Beast
+    {"LBT", 0x4752}, // Rokid Air
+    {"LBT", 0x4753}, // Rokid Max
+    {"TCL", 0x03d4}, // TCL "SmartGlasses" (RayNeo Air series)
+    {"TCL", 0x03d5}, // TCL "SmartGlasses", 120 Hz
 };
 
 static bool isStereoGlasses(const Edid &edid)
@@ -497,6 +511,8 @@ void OutputConfigurationStore::storeConfig(const QList<BackendOutput *> &allOutp
             .otherStereoFormats = output->otherStereoFormats(),
             .stereoGlasses = output->stereoGlasses(),
             .headsetView = output->isSplitEyeDisplay() ? std::make_optional(output->headsetView()) : std::nullopt,
+            .automaticMode = output->capabilities().testFlag(BackendOutput::Capability::AutomaticMode) ? std::make_optional(output->automaticMode()) : std::nullopt,
+            .transmissionSize = output->capabilities().testFlag(BackendOutput::Capability::TransmissionSize) ? std::make_optional(output->transmissionSize()) : std::nullopt,
         };
         *outputIt = SetupState{
             .outputIndex = *outputIndex,
@@ -507,6 +523,42 @@ void OutputConfigurationStore::storeConfig(const QList<BackendOutput *> &allOutp
         };
     }
     save();
+}
+
+// Row 1034: what a split-eye panel's saved state gives back: automatic mode (on unless the person chose a mode, which
+// is restored when the panel still has it) and the transmission size the person chose
+static void restoreSplitEyePanel(BackendOutput *output, std::optional<OutputModeline> &mode, std::optional<bool> savedAutomatic, const std::optional<OutputModeline> &savedMode,
+                                 std::optional<QSize> savedTransmission, OutputChangeSet &changes)
+{
+    if (output->capabilities().testFlag(BackendOutput::Capability::AutomaticMode)) {
+        // the saved mode by its size, refresh and kind (split-eye or plain); whether it was marked preferred is not kept
+        std::shared_ptr<OutputMode> chosen;
+        if (savedMode) {
+            const auto kind = savedMode->flags() & ~OutputModeline::Flags(OutputModeline::Flag::Preferred);
+            const auto modes = output->modes();
+            const auto it = std::ranges::find_if(modes, [&](const std::shared_ptr<OutputMode> &candidate) {
+                return !candidate->isRemoved() && candidate->size() == savedMode->size() && candidate->refreshRate() == savedMode->refreshRate()
+                    && (candidate->flags() & ~OutputModeline::Flags(OutputModeline::Flag::Preferred)) == kind;
+            });
+            if (it != modes.end()) {
+                chosen = *it;
+            }
+        }
+        const bool automatic = savedAutomatic.value_or(true) || !chosen;
+        if (!automatic) {
+            mode = chosen->modeline();
+            changes.currentMode = chosen->modeline();
+            changes.desiredMode = chosen->modeline();
+        }
+        changes.automaticMode = automatic;
+    }
+    if (output->capabilities().testFlag(BackendOutput::Capability::TransmissionSize)) {
+        QSize size = savedTransmission.value_or(QSize());
+        if (size.width() < 0 || size.height() < 0 || (size.width() == 0) != (size.height() == 0) || size.width() % 2) {
+            size = QSize();
+        }
+        changes.transmissionSize = size.isEmpty() ? QSize() : size;
+    }
 }
 
 OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const std::unordered_map<BackendOutput *, size_t> &outputMap) const
@@ -521,7 +573,11 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
         });
 
         std::optional<OutputModeline> effectiveMode = output->initialVirtualMode();
-        if (!effectiveMode && state.mode && canRestoreVirtualMode(output, *state.mode, state.anaglyph.value_or(false), state.otherStereoFormats.value_or(false), state.customModes)) {
+        // a network screen arrives in 2D at the device's mode; the 3D format the person chose for that device
+        // comes back when it is a twin of that mode
+        if (output->offersNetworkFormats() && state.mode && canRestoreVirtualMode(output, *state.mode, state.anaglyph.value_or(false), state.otherStereoFormats.value_or(false), state.customModes)) {
+            effectiveMode = state.mode;
+        } else if (!effectiveMode && state.mode && canRestoreVirtualMode(output, *state.mode, state.anaglyph.value_or(false), state.otherStereoFormats.value_or(false), state.customModes)) {
             effectiveMode = state.mode;
         } else if (!effectiveMode && state.mode) {
             // Note that a custom mode can potentially have a matching object in the output->modes()
@@ -568,7 +624,7 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
 
         *ret.changeSet(output) = OutputChangeSet{
             .currentMode = effectiveMode,
-            .desiredMode = output->initialVirtualMode().has_value() ? output->initialVirtualMode() : state.mode,
+            .desiredMode = output->offersNetworkFormats() ? effectiveMode : (output->initialVirtualMode().has_value() ? output->initialVirtualMode() : state.mode),
             .enabled = output->initialVirtualMode() ? true : setupState.enabled,
             .pos = setupState.position,
             .scale = state.scaleSetting,
@@ -618,10 +674,11 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
             .autoBrightnessCurve = state.autoBrightnessCurve,
             .abmLevel = state.abmLevel,
             .anaglyph = state.anaglyph,
-            .otherStereoFormats = output->initialVirtualMode() ? output->isSplitEyeDisplay() : (glassesTwinChosen ? std::optional<bool>(true) : state.otherStereoFormats),
+            .otherStereoFormats = output->initialVirtualMode() && !output->offersNetworkFormats() ? output->isSplitEyeDisplay() : (glassesTwinChosen ? std::optional<bool>(true) : state.otherStereoFormats),
             .stereoGlasses = stereoGlasses,
             .headsetView = state.headsetView,
         };
+        restoreSplitEyePanel(output, effectiveMode, state.automaticMode, state.mode, state.transmissionSize, *ret.changeSet(output));
     }
     return ret;
 }
@@ -726,7 +783,9 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
         existingData.mode = restoreScanType(output, existingData.mode, existingData.modeScanTypeKnown, existingData.anaglyph.value_or(false), existingData.otherStereoFormats.value_or(false), existingData.customModes);
 
         std::optional<OutputModeline> modeline = output->initialVirtualMode();
-        if (!modeline && existingData.mode && canRestoreVirtualMode(output, *existingData.mode, existingData.anaglyph.value_or(false), existingData.otherStereoFormats.value_or(false), existingData.customModes)) {
+        if (output->offersNetworkFormats() && existingData.mode && canRestoreVirtualMode(output, *existingData.mode, existingData.anaglyph.value_or(false), existingData.otherStereoFormats.value_or(false), existingData.customModes)) {
+            modeline = existingData.mode;
+        } else if (!modeline && existingData.mode && canRestoreVirtualMode(output, *existingData.mode, existingData.anaglyph.value_or(false), existingData.otherStereoFormats.value_or(false), existingData.customModes)) {
             modeline = existingData.mode;
         } else if (!modeline && existingData.mode) {
             // Note that a custom mode can potentially have a matching object in the output->modes()
@@ -817,9 +876,10 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
             .autoBrightnessCurve = existingData.autoBrightnessCurve,
             .abmLevel = existingData.abmLevel.value_or(0),
             .anaglyph = existingData.anaglyph.value_or(false),
-            .otherStereoFormats = output->initialVirtualMode() ? output->isSplitEyeDisplay() : (glassesTwinChosen || existingData.otherStereoFormats.value_or(output->otherStereoFormats())),
+            .otherStereoFormats = output->initialVirtualMode() && !output->offersNetworkFormats() ? output->isSplitEyeDisplay() : (glassesTwinChosen || existingData.otherStereoFormats.value_or(output->otherStereoFormats())),
             .stereoGlasses = stereoGlasses,
         };
+        restoreSplitEyePanel(output, modeline, existingData.automaticMode, existingData.mode, existingData.transmissionSize, *changeset);
         if (setupState) {
             priority = std::max(setupState->priority + 1, priority);
         } else {
@@ -1471,6 +1531,12 @@ void OutputConfigurationStore::load()
         if (data.value("stereoGlasses").isBool()) {
             state.stereoGlasses = data.value("stereoGlasses").toBool();
         }
+        if (data.value("automaticMode").isBool()) {
+            state.automaticMode = data.value("automaticMode").toBool();
+        }
+        if (const QJsonObject size = data.value("transmissionSize").toObject(); size.value("width").isDouble() && size.value("height").isDouble()) {
+            state.transmissionSize = QSize(size.value("width").toInt(), size.value("height").toInt());
+        }
         if (const auto it = data.find("abmLevel"); it != data.end()) {
             const int level = it->toInt(-1);
             if (level >= 0 && level <= 4) {
@@ -1837,6 +1903,12 @@ void OutputConfigurationStore::save()
         }
         if (output.stereoGlasses) {
             o["stereoGlasses"] = *output.stereoGlasses;
+        }
+        if (output.automaticMode) {
+            o["automaticMode"] = *output.automaticMode;
+        }
+        if (output.transmissionSize) {
+            o["transmissionSize"] = QJsonObject{{"width", output.transmissionSize->width()}, {"height", output.transmissionSize->height()}};
         }
         if (output.abmLevel.has_value()) {
             o["abmLevel"] = int(*output.abmLevel);

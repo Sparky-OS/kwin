@@ -582,6 +582,7 @@ Q_SIGNALS:
 protected:
     BackendOutput *const m_backendOutput;
     int m_refCount = 1;
+    bool m_stereoReplicas = false;
 
     // only Workspace is meant to change these properties
     friend class Workspace;

@@ -1374,12 +1374,13 @@ bool SurfaceInterface::followsStereoDepth() const
     return !d->stereoDepths.isEmpty();
 }
 
-void SurfaceInterface::setStereoDepthState(bool awake, Qt::Edges outputEdges, qreal sunk, qreal popped)
+void SurfaceInterface::setStereoDepthState(bool awake, Qt::Edges outputEdges, qreal sunk, qreal popped, uint32_t outputWidth, const QUuid &outputId,
+                                           const std::pair<qreal, qreal> &elementLimit)
 {
-    const SurfaceInterfacePrivate::StereoDepthState state{awake, uint32_t(outputEdges.toInt()), sunk, popped};
+    const SurfaceInterfacePrivate::StereoDepthState state{awake, uint32_t(outputEdges.toInt()), sunk, popped, outputWidth, outputId, elementLimit};
     d->stereoDepthState = state;
     for (StereoDepthSurfaceV1 *depth : std::as_const(d->stereoDepths)) {
-        depth->sendState(state.awake, state.outputEdges, state.sunk, state.popped);
+        depth->sendState(state.awake, state.outputEdges, state.sunk, state.popped, state.outputWidth, state.outputId, state.elementLimit);
     }
 }
 

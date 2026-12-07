@@ -33,6 +33,7 @@ class WorkspaceScene;
 class Window;
 class OutputFrame;
 class SceneView;
+class StereoEyePair;
 class ItemView;
 class RenderLoopDrivenQAnimationDriver;
 class RenderView;
@@ -76,6 +77,8 @@ public:
     }
 
     void createRenderer();
+
+    std::shared_ptr<StereoEyePair> composedEyes(LogicalOutput *output, bool *hdrContent = nullptr, bool *cursorVisible = nullptr) const;
 
 Q_SIGNALS:
     void compositingToggled(bool active);
@@ -133,6 +136,7 @@ protected:
     std::unordered_set<RenderLoop *> m_brokenCursors;
     // the generation of the last pair of eyes each output composed, to wake the outputs that replicate it once per pair
     std::unordered_map<RenderLoop *, quint64> m_eyesGeneration;
+    std::unordered_map<RenderLoop *, bool> m_eyesCursorVisible;
     std::optional<bool> m_allowOverlaysEnv;
     RenderLoopDrivenQAnimationDriver *m_renderLoopDrivenAnimationDriver;
 };

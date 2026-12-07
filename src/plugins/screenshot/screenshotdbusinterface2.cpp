@@ -223,7 +223,7 @@ ScreenShotDBusInterface2::~ScreenShotDBusInterface2()
 
 int ScreenShotDBusInterface2::version() const
 {
-    return 6;
+    return 7;
 }
 
 std::optional<pid_t> ScreenShotDBusInterface2::determineCallerPid() const
@@ -436,6 +436,7 @@ void ScreenShotDBusInterface2::takeScreenShot(LogicalOutput *screen, ScreenShotF
         sink->flush(*result, QVariantMap{
                                  {QStringLiteral("screen"), screen->name()},
                                  {QStringLiteral("stereo"), screenShotIsStereo(screen)},
+                                 {QStringLiteral("stereoOutput"), screen->hasStereoEyes()},
                              });
     } else {
         sink->cancel();
@@ -449,6 +450,7 @@ void ScreenShotDBusInterface2::takeScreenShot(const Rect &area, ScreenShotFlags 
     if (const auto result = m_effect->takeScreenShot(area, flags, pid)) {
         sink->flush(*result, QVariantMap{
                                  {QStringLiteral("stereo"), screenShotIsStereo(area)},
+                                 {QStringLiteral("stereoOutput"), screenShotHasStereoOutput(area)},
                              });
     } else {
         sink->cancel();
@@ -460,9 +462,14 @@ void ScreenShotDBusInterface2::takeScreenShotWorkspace(ScreenShotFlags flags,
                                                        ScreenShotSinkPipe2 *sink,
                                                        std::optional<pid_t> pid)
 {
-    if (const auto result = m_effect->takeScreenShotWorkspace(flags, pid)) {
+    const bool stereoOutput = std::ranges::any_of(workspace()->outputs(), [](LogicalOutput *output) {
+        return output->hasStereoEyes();
+    });
+    const auto result = stereoOutput ? m_effect->takeStereoScreenShotWorkspace(flags, pid) : m_effect->takeScreenShotWorkspace(flags, pid);
+    if (result) {
         sink->flush(*result, QVariantMap{
-                                 {QStringLiteral("stereo"), false},
+                                 {QStringLiteral("stereo"), stereoOutput},
+                                 {QStringLiteral("stereoOutput"), stereoOutput},
                              });
     } else {
         sink->cancel();
@@ -477,6 +484,7 @@ void ScreenShotDBusInterface2::takeScreenShot(Window *window, ScreenShotFlags fl
         sink->flush(*result, QVariantMap{
                                  {QStringLiteral("windowId"), window->internalId().toString()},
                                  {QStringLiteral("stereo"), screenShotIsStereo(window)},
+                                 {QStringLiteral("stereoOutput"), screenShotHasStereoOutput(window)},
                              });
     } else {
         sink->cancel();

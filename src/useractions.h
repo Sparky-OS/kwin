@@ -129,6 +129,10 @@ private Q_SLOTS:
      */
     void screenPopupAboutToShow();
     /**
+     * Adjusts the throw popup to the current values and the location of the Window.
+     */
+    void throwPopupAboutToShow();
+    /**
      * Adjusts the activity popup to the current values and the location of
      * the Window.
      */
@@ -153,6 +157,10 @@ private:
      * Creates the Move to Screen sub-menu.
      */
     void initScreenPopup();
+    /**
+     * Creates the Throw to popup: the network screens, by their devices' names.
+     */
+    void initThrowPopup();
     /**
      * Creates activity popup.
      * I'm going with checkable ones instead of "copy to" and "move to" menus; I *think* it's an easier way.
@@ -185,6 +193,10 @@ private:
      * The move to screen sub menu.
      */
     QMenu *m_screenMenu;
+    /**
+     * The Throw to submenu: the outputs flagged as networked.
+     */
+    QMenu *m_throwMenu;
     /**
      * The activities sub menu.
      */

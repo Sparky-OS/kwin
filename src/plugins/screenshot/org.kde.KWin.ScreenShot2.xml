@@ -18,6 +18,8 @@
         view, with the left eye in the left half and the right eye in the right half.
         Both eyes have the same scale. JPS writers swap the halves to follow the JPS
         right-eye-first convention.
+        Since version 7, stereoOutput reports output mode separately from stereo
+        content: it is true if a captured output composes two eyes.
     -->
     <interface name="org.kde.KWin.ScreenShot2">
         <!--
@@ -63,6 +65,8 @@
             * "scale" (d): The ratio between the native size and the logical
                            size of the contents, corresponds to QImage::devicePixelRatio().
                            Available since version 4.
+            * "stereoOutput" (b): Whether a captured output composes two eyes.
+                                   Available since version 7.
             * "stereo" (b): Whether the raw image is a stereo pair. A stereo pair is
                              double width with the left eye in the left half and the
                              right eye in the right half. Available since version 6.
@@ -113,6 +117,8 @@
             * "scale" (d): The ratio between the native size and the logical
                            size of the contents, corresponds to QImage::devicePixelRatio().
                            Available since version 4.
+            * "stereoOutput" (b): Whether a captured output composes two eyes.
+                                   Available since version 7.
             * "stereo" (b): Whether the raw image is a stereo pair. A stereo pair is
                              double width with the left eye in the left half and the
                              right eye in the right half. Available since version 6.
@@ -161,6 +167,8 @@
             * "scale" (d): The ratio between the native size and the logical
                            size of the contents, corresponds to QImage::devicePixelRatio().
                            Available since version 4.
+            * "stereoOutput" (b): Whether a captured output composes two eyes.
+                                   Available since version 7.
             * "stereo" (b): Whether the raw image is a stereo pair. A stereo pair is
                              double width with the left eye in the left half and the
                              right eye in the right half. Available since version 6.
@@ -212,6 +220,8 @@
             * "scale" (d): The ratio between the native size and the logical
                            size of the contents, corresponds to QImage::devicePixelRatio().
                            Available since version 4.
+            * "stereoOutput" (b): Whether a captured output composes two eyes.
+                                   Available since version 7.
             * "stereo" (b): Whether the raw image is a stereo pair. A stereo pair is
                              double width with the left eye in the left half and the
                              right eye in the right half. Available since version 6.
@@ -261,6 +271,8 @@
             * "scale" (d): The ratio between the native size and the logical
                            size of the contents, corresponds to QImage::devicePixelRatio().
                            Available since version 4.
+            * "stereoOutput" (b): Whether a captured output composes two eyes.
+                                   Available since version 7.
             * "stereo" (b): Whether the raw image is a stereo pair. A stereo pair is
                              double width with the left eye in the left half and the
                              right eye in the right half. Available since version 6.
@@ -310,6 +322,8 @@
             * "scale" (d): The ratio between the native size and the logical
                            size of the contents, corresponds to QImage::devicePixelRatio().
                            Available since version 4.
+            * "stereoOutput" (b): Whether a captured output composes two eyes.
+                                   Available since version 7.
             * "stereo" (b): Whether the raw image is a stereo pair. A stereo pair is
                              double width with the left eye in the left half and the
                              right eye in the right half. Available since version 6.
@@ -338,10 +352,10 @@
             @options: Optional vardict with screenshot options
             @pipe: The pipe file descriptor where the screenshot will be written
 
-            Take a screenshot of the workspace, i.e. all screens united. A stereo
-            output occupies a double-width section with its two eyes next to each
-            other; a 2D output occupies one section. The "stereo" result is false
-            because this is an ordinary image containing per-output stereo sections.
+            Take a screenshot of the workspace, i.e. all screens united. When any
+            output composes two eyes, the result is a complete left workspace
+            followed by a complete right workspace; mono outputs are identical
+            in both. In 2D-only mode, the legacy per-output strip is unchanged.
 
             Supported since version 3.
 
@@ -370,9 +384,11 @@
             * "scale" (d): The ratio between the native size and the logical
                            size of the contents, corresponds to QImage::devicePixelRatio().
                            Available since version 4.
-            * "stereo" (b): Always false for this all-screens strip. Stereo output
-                             sections are already placed side by side in the image.
-                             Available since version 6.
+            * "stereoOutput" (b): Whether a captured output composes two eyes.
+                                   Available since version 7.
+            * "stereo" (b): True for a paired workspace when stereoOutput is true.
+                             False for the legacy 2D-only per-output strip.
+                             Available since version 6; paired workspace since version 7.
         -->
         <method name="CaptureWorkspace">
             <annotation name="org.qtproject.QtDBus.QtTypeName.In0" value="QVariantMap" />

@@ -226,6 +226,9 @@ public:
         uint32_t outputEdges = 0;
         qreal sunk = 0;
         qreal popped = 0;
+        uint32_t outputWidth = 0;
+        QUuid outputId;
+        std::pair<qreal, qreal> elementLimit{1, 1};
     };
     std::optional<StereoDepthState> stereoDepthState;
     // takes the desktop depth mark and the place from the surface's kde_stereo_depth_v1 objects

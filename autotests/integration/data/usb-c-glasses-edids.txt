@@ -1,0 +1,17 @@
+# The published EDIDs mockGlassesTest reads, one file each as rows of hex (edid-decode reads them as they are).
+# FILE  SHA-256 of the bytes  SOURCE. Only the blocks an EDID declares are kept (VESA E-EDID A2, byte 126), as the kernel reads them.
+# Each fails edid-decode --check as shipped; every glasses EDID among its findings gives a detailed timing's image size as its pixels in millimetres.
+
+control-aoc-ag493ug7r4.hex  52316b4ccace649e96ddbd34a0946847d1ac1dd23d73881a4d905e50f9e78dce  linuxhw/EDID 9c0c1bf Digital/AOC/AOC4930/09339E870770 (a 32:9 monitor, the control)
+control-mrg-mgme2430.hex  efbb741435e21eb6e2ade72a59bfd9d93e6eff228496024b311ab1b98e7e7211  linuxhw/EDID 9c0c1bf Digital/Nreal Air/MRG2411/08E4D44B5E20 (an ordinary monitor with the PnP ID MRG, the control; the base block and the one extension it declares)
+nreal-light-2d.hex  9257794ff66bf80273a7180a71024e38695a112c78cdb9cb032533f16db1542b  linuxhw/EDID 9c0c1bf Digital/Nreal Air/MRG3131/C09294F7F372 (the base block, which declares no extension)
+rokid-air-2d.hex  98ae688379f3d9b81842b4694a7220d73b43eb484260059d2d30a7de8686ca7e  linuxhw/EDID 9c0c1bf Digital/LBT/LBT4752/941A6BE4DE5D (the base block and the one extension it declares)
+rokid-max-2d-1200.hex  c54c36f998f2bd90e97d65b79c96368b20efddf22dbb54ba26689f2d1479c3ce  linuxhw/EDID 9c0c1bf Digital/LBT/LBT4753/156DE009689D (the base block and the one extension it declares)
+tcl-smartglasses-03d4-2d.hex  cef45d2173eb8f50dca597a4e6035f84cf618e56e5389a6d9683ccee17b2ab44  linuxhw/EDID 9c0c1bf Digital/TCL/TCL03D4/D782B9A37221 (the base block and the one extension it declares)
+tcl-smartglasses-03d5-2d.hex  2bbc36f99cb19dc6119936718f6c6ade21835f3d412e385022fefb0a0877410a  linuxhw/EDID 9c0c1bf Digital/TCL/TCL03D5/1BEC4618DAC1 (the base block and the one extension it declares)
+viture-beast-2d.hex  ed3b4aa2b5747c4121b232d15b148812aeab22c4d285a8a5bd55c4f67e979d54  https://forums.developer.nvidia.com/t/376114 (attachment bc9777a0d9aa10a512c54206938284003cf53781.txt, edid-decode output, 8 Jul 2026)
+viture-pro-xr-2d.hex  3c1969cd998a3a354e0572ccb29f8a077825772131e90bfe613c9ed8769d199c  https://github.com/SDNick484/xrdome/blob/278c7cd18838/docs/hardware/viture-pro-xr-1080p.txt (an owner's glasses, xrandr --props and edid-decode, 14 Nov 2026); the same bytes in linuxhw/EDID Digital/Others/CVT3132/E84C456A5F2C
+viture-pro-xr-full.hex  22c5493eab78c5e5b877f1c64a980e1895211c3e83d1d8bea4f419c8760c69b1  https://github.com/SDNick484/xrdome/blob/278c7cd18838/docs/hardware/viture-pro-xr-sbs.txt (the same glasses in SBS mode, 14 Nov 2026)
+xreal-air-2-pro-2d.hex  51d43ce0a8d4760023108ef4a5fc718854816e9e4fecb8001d688117378b8af8  https://github.com/SDNick484/xrdome/blob/278c7cd18838/docs/hardware/xreal-air2pro-1080p.txt (14 Nov 2026); the same bytes in https://gitlab.freedesktop.org/drm/misc/kernel/-/issues/53 ("XREAL Air 2 Pro", 28 Oct 2024)
+xreal-air-2-pro-full.hex  c53aeaab78e5185af4281c820a0faef1a9289cd297ee7603015bf558b9b711c6  https://github.com/SDNick484/xrdome/blob/278c7cd18838/docs/hardware/xreal-air2pro-sbs.txt (the same glasses in SBS mode, 14 Nov 2026)
+xreal-air-2d.hex  404b9b5bf9bf34ac96a825ae6602f6bd44b3d6972cd67bf1a5c160ab935136bb  linuxhw/EDID 9c0c1bf Digital/Nreal Air/MRG3132/7378326AB188 (the base block and the one extension it declares)

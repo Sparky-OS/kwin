@@ -22,6 +22,8 @@
 #include "workspace.h"
 #include <QOpenGLContext>
 
+#include <cmath>
+
 #endif // KCMRULES
 
 namespace KWin
@@ -623,6 +625,24 @@ void Options::setStereoPoppedLimit(qreal limit)
     }
 }
 
+qreal Options::stereoElementLimit() const
+{
+    return m_stereoElementLimit;
+}
+
+void Options::setStereoElementLimit(qreal limit)
+{
+    if (limit != m_stereoElementLimit) {
+        m_stereoElementLimit = limit;
+        Q_EMIT stereoDepthChanged();
+    }
+}
+
+std::pair<qreal, qreal> Options::stereoDisplayDepthOverrides(const QString &outputId) const
+{
+    return m_stereoDisplayDepthOverrides.value(outputId);
+}
+
 qreal Options::stereoPopupBorder() const
 {
     return m_stereoPopupBorder;
@@ -823,6 +843,23 @@ void Options::syncFromKcfgc()
     setAllowTearing(m_settings->allowTearing());
     setStereoSunkLimit(m_settings->sunkLimit());
     setStereoPoppedLimit(m_settings->poppedLimit());
+    setStereoElementLimit(m_settings->elementLimit());
+
+    // Each display may override either reference depth. An omitted or zero value uses its display factor.
+    const KConfigGroup depths(m_settings->config(), "StereoDepth");
+    QHash<QString, std::pair<qreal, qreal>> overrides;
+    for (const QString &outputId : depths.groupList()) {
+        const KConfigGroup display = depths.group(outputId);
+        const auto readLimit = [&display](const char *key) {
+            const qreal limit = display.readEntry(key, 0.0);
+            return std::isfinite(limit) && limit > 0 ? limit : 0.0;
+        };
+        overrides.insert(outputId, {readLimit("SunkLimit"), readLimit("PoppedLimit")});
+    }
+    if (m_stereoDisplayDepthOverrides != overrides) {
+        m_stereoDisplayDepthOverrides = std::move(overrides);
+        Q_EMIT stereoDepthChanged();
+    }
     setStereoPopupBorder(m_settings->popupBorder());
     setStereoEffectSunkLimit(m_settings->effectSunkLimit());
     setStereoEffectPoppedLimit(m_settings->effectPoppedLimit());

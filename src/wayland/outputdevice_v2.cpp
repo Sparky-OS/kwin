@@ -163,6 +163,12 @@ static uint32_t kwinCapabilitiesToOutputDeviceCapabilities(BackendOutput::Capabi
     if (caps & BackendOutput::Capability::StereoGlasses) {
         ret |= QtWaylandServer::kde_output_device_v2::capability_stereo_glasses;
     }
+    if (caps & BackendOutput::Capability::TransmissionSize) {
+        ret |= QtWaylandServer::kde_output_device_v2::capability_transmission_size;
+    }
+    if (caps & BackendOutput::Capability::AutomaticMode) {
+        ret |= QtWaylandServer::kde_output_device_v2::capability_automatic_mode;
+    }
     if (caps & BackendOutput::Capability::VirtualStereo) {
         ret |= QtWaylandServer::kde_output_device_v2::capability_virtual_stereo;
     }
@@ -241,6 +247,8 @@ public:
     void sendSideBySideFullTiming(Resource *resource);
     void sendStereoDepth(Resource *resource);
     void sendStereoGlasses(Resource *resource);
+    void sendTransmissionSize(Resource *resource);
+    void sendAutomaticMode(Resource *resource);
     void sendAbmLevel(Resource *resource);
 
     OutputDeviceV2Interface *q;
@@ -438,6 +446,9 @@ OutputDeviceV2Interface::OutputDeviceV2Interface(BackendOutput *handle)
     connect(handle, &BackendOutput::sideBySideFullTimingChanged, this, &OutputDeviceV2Interface::updateSideBySideFullTiming);
     connect(handle, &BackendOutput::stereoDepthChanged, this, &OutputDeviceV2Interface::updateStereoDepth);
     connect(handle, &BackendOutput::stereoGlassesChanged, this, &OutputDeviceV2Interface::updateStereoGlasses);
+    connect(handle, &BackendOutput::transmissionSizeChanged, this, &OutputDeviceV2Interface::updateTransmissionSize);
+    connect(handle, &BackendOutput::transmissionSentChanged, this, &OutputDeviceV2Interface::updateTransmissionSize);
+    connect(handle, &BackendOutput::automaticModeChanged, this, &OutputDeviceV2Interface::updateAutomaticMode);
     connect(handle, &BackendOutput::abmLevelChanged, this, &OutputDeviceV2Interface::updateAbmLevel);
 
     // Delay the done event to batch property updates.
@@ -542,6 +553,8 @@ void OutputDeviceV2InterfacePrivate::kde_output_device_v2_bind_resource(Resource
     sendSideBySideFullTiming(resource);
     sendStereoDepth(resource);
     sendStereoGlasses(resource);
+    sendTransmissionSize(resource);
+    sendAutomaticMode(resource);
     if (!m_uuid.isEmpty()) {
         sendDone(resource);
     }
@@ -1389,6 +1402,44 @@ void OutputDeviceV2Interface::updateStereoGlasses()
     const auto resources = d->resourceMap();
     for (const auto &resource : resources) {
         d->sendStereoGlasses(resource);
+    }
+    scheduleDone();
+}
+
+void OutputDeviceV2InterfacePrivate::sendTransmissionSize(Resource *resource)
+{
+    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_TRANSMISSION_SIZE_SINCE_VERSION
+        && m_handle->capabilities().testFlag(BackendOutput::Capability::TransmissionSize)) {
+        const QSize chosen = m_handle->transmissionSize();
+        const QSize panel = m_handle->transmissionBound();
+        const QSize sent = m_handle->transmissionSent();
+        send_transmission_size(resource->handle, std::max(chosen.width(), 0), std::max(chosen.height(), 0), panel.width(), panel.height(),
+                               std::max(sent.width(), 0), std::max(sent.height(), 0));
+    }
+}
+
+void OutputDeviceV2Interface::updateTransmissionSize()
+{
+    const auto resources = d->resourceMap();
+    for (const auto &resource : resources) {
+        d->sendTransmissionSize(resource);
+    }
+    scheduleDone();
+}
+
+void OutputDeviceV2InterfacePrivate::sendAutomaticMode(Resource *resource)
+{
+    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_AUTOMATIC_MODE_SINCE_VERSION
+        && m_handle->capabilities().testFlag(BackendOutput::Capability::AutomaticMode)) {
+        send_automatic_mode(resource->handle, m_handle->automaticMode() ? 1 : 0);
+    }
+}
+
+void OutputDeviceV2Interface::updateAutomaticMode()
+{
+    const auto resources = d->resourceMap();
+    for (const auto &resource : resources) {
+        d->sendAutomaticMode(resource);
     }
     scheduleDone();
 }

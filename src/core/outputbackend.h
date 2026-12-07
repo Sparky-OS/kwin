@@ -42,6 +42,8 @@ struct KWIN_EXPORT VirtualOutputProperties
     QSize physicalSize = {0, 0};
     bool splitEye = false;
     bool networked = false;
+    // Row 1034: the desktop sizes of the computer's own screens, offered as modes of a split-eye panel
+    QList<QSize> screenSizes;
 
     bool isValid() const;
 };

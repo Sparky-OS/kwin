@@ -42,6 +42,7 @@ target_sources(kwin PRIVATE
     appmenu.cpp
     client_machine.cpp
     compositor.cpp
+    utils/stereoreplicaproblems.cpp
     core/backendoutput.cpp
     core/colorlut3d.cpp
     core/colorpipeline.cpp
@@ -252,6 +253,11 @@ target_sources(kwin PRIVATE
     xxpipv1integration.cpp
     xxpipv1window.cpp
 )
+
+if(KWIN_SPARKY_STEREO_PROBLEMS_LIBRARY)
+    set_source_files_properties(utils/stereoreplicaproblems.cpp PROPERTIES
+        COMPILE_DEFINITIONS "KWIN_SPARKY_STEREO_PROBLEMS_LIBRARY=\"${KWIN_SPARKY_STEREO_PROBLEMS_LIBRARY}\"")
+endif()
 
 target_link_libraries(kwin
     PUBLIC
@@ -576,6 +582,7 @@ install(FILES
     core/graphicsbuffer.h
     core/graphicsbufferallocator.h
     core/graphicsbufferview.h
+    core/headsetview.h
     core/iccprofile.h
     core/inputbackend.h
     core/inputdevice.h
@@ -687,6 +694,7 @@ install(FILES
     scene/rootitem.h
     scene/scene.h
     scene/shadowitem.h
+    scene/stereodepth.h
     scene/surfaceitem.h
     scene/surfaceitem_internal.h
     scene/surfaceitem_wayland.h

@@ -5113,3 +5113,134 @@ msgstr "Xwayland가 충돌함"
 
 #~ msgid "Window '%1' demands attention."
 #~ msgstr "창 '%1'이(가) 활성화되려고 합니다."
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view"
+msgstr "Throw (보내다) 화면"
+
+
+#. Stereo headset Throw interface.
+msgid "Fit the whole desktop"
+msgstr "전체 바탕 화면 맞추기"
+
+
+#. Stereo headset Throw interface.
+msgid "Full height with panning"
+msgstr "전체 높이 유지하며 이동"
+
+
+#. Stereo headset Throw interface.
+msgid "Zoom a region"
+msgstr "영역 확대"
+
+
+#. Stereo headset Throw interface.
+msgid "Follow the pointer"
+msgstr "포인터 따라가기"
+
+
+#. Stereo headset Throw interface.
+msgid "Center the active window in the headset view"
+msgstr "헤드셋 화면 가운데에 활성 창 배치"
+
+
+#. Stereo headset Throw interface.
+msgid "Preview the view size…"
+msgstr "보기 크기 미리 보기…"
+
+
+#. Stereo headset Throw interface.
+msgid "Standalone display and KDE scale…"
+msgstr "독립 화면 및 KDE 배율…"
+
+
+#. Stereo headset Throw interface.
+msgid "Headset:"
+msgstr "헤드셋:"
+
+
+#. Stereo headset Throw interface.
+msgid "Mirrored view:"
+msgstr "미러 화면:"
+
+
+#. Stereo headset Throw interface.
+msgid "Zoom:"
+msgstr "확대:"
+
+
+#. Stereo headset Throw interface.
+msgid "Horizontal center:"
+msgstr "가로 중심:"
+
+
+#. Stereo headset Throw interface.
+msgid "Vertical center:"
+msgstr "세로 중심:"
+
+
+#. Stereo headset Throw interface.
+msgid "These settings affect the headset’s mirrored Throw view. The real monitor and its windows keep their placement."
+msgstr "이 설정은 헤드셋에 복제되는 Throw 화면에 적용됩니다. 실제 모니터와 창 위치는 그대로 유지됩니다."
+
+
+#. Stereo headset Throw interface.
+msgid "Start Throwing to a headset, then open this window again."
+msgstr "헤드셋으로 Throw (보내다)를 시작한 뒤 이 창을 다시 여세요."
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view saved."
+msgstr "Throw 화면을 저장했습니다."
+
+
+#. Stereo headset Throw interface.
+msgid "The Throw view could not be saved. Check that the headset is still connected."
+msgstr "Throw 화면을 저장하지 못했습니다. 헤드셋이 아직 연결되어 있는지 확인하세요."
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view preview"
+msgstr "Throw 화면 미리 보기"
+
+
+#. Stereo headset Throw interface.
+msgid "Blue is the source desktop. White is the selected region. Pointer or active-window following moves this region. This diagram changes no display settings."
+msgstr "파란색은 원본 바탕 화면이며 흰색은 선택 영역입니다. 포인터나 활성 창을 따라가면 이 영역이 움직입니다. 이 그림은 화면 설정을 바꾸지 않습니다."
+
+#. Stereo 3D (Sparky Stereo OS)
+msgid "Invalid side by side (full) timing"
+msgstr "사이드 바이 사이드(전체) 타이밍이 잘못되었습니다"
+
+#. Stereo 3D (Sparky Stereo OS)
+msgid "Invalid stereo depth setting"
+msgstr "스테레오 깊이 설정이 잘못되었습니다"
+
+msgid "Invalid iZ3D option"
+msgstr "iZ3D 옵션이 잘못되었습니다"
+
+msgid "Invalid stereo format toggle value"
+msgstr "스테레오 형식 전환 값이 잘못되었습니다"
+
+msgid "Invalid stereo glasses value"
+msgstr "3D 안경 설정 값이 잘못되었습니다"
+
+msgid "Invalid stereo pair value"
+msgstr "스테레오 쌍 값이 잘못되었습니다"
+
+msgid "Invalid swap eyes value"
+msgstr "좌우 눈 바꾸기 값이 잘못되었습니다"
+
+msgid "Virtual panel configuration could not be applied"
+msgstr "가상 패널 설정을 적용할 수 없습니다"
+
+msgid "Virtual panel properties are not supported"
+msgstr "가상 패널 속성을 지원하지 않습니다"
+
+#. Stereo Throw: the window menu lists the network screens under Throw to.
+#: src/useractions.cpp
+#, kde-format
+msgctxt "@item:inmenu the network screens (Cast devices, phones) a window can be thrown to"
+msgid "Throw &to"
+msgstr "Throw (보내다) 대상(&T)"

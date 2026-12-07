@@ -108,6 +108,8 @@ void VirtualOutput::applyChanges(const OutputConfiguration &config)
     next.anaglyph = props->anaglyph.value_or(m_state.anaglyph);
     next.otherStereoFormats = props->otherStereoFormats.value_or(m_state.otherStereoFormats);
     next.stereoGlasses = props->stereoGlasses.value_or(m_state.stereoGlasses);
+    next.transmissionSize = props->transmissionSize.value_or(m_state.transmissionSize);
+    next.automaticMode = props->automaticMode.value_or(m_state.automaticMode);
     next.transform = props->transform.value_or(m_state.transform);
     next.position = props->pos.value_or(m_state.position);
     next.scale = props->scale.value_or(m_state.scale);
@@ -148,6 +150,15 @@ void VirtualOutput::applyChanges(const OutputConfiguration &config)
         next.modes = newModes;
     }
 
+    if (offersNetworkFormats()) {
+        // a network screen makes the format twins of its 2D mode from the person's switches, as a monitor does;
+        // a twin the switches no longer offer goes, and the screen is back in 2D
+        next.modes = withNetworkFormatModes(next.modes, next.anaglyph, next.otherStereoFormats);
+        if (next.currentMode && !next.modes.contains(next.currentMode)) {
+            next.currentMode = nullptr;
+        }
+    }
+
     next.desiredMode = props->desiredMode.value_or(m_state.desiredMode);
     if (props->currentMode) {
         next.currentMode = props->currentMode->match(next.modes);
@@ -162,6 +173,14 @@ void VirtualOutput::applyChanges(const OutputConfiguration &config)
 
     next.dpmsMode = props->dpmsMode.value_or(next.dpmsMode);
     next.uuid = props->uuid.value_or(next.uuid);
+
+    // Row 1034: automatic mode chooses a split-eye panel's mode from what it shows, its own desktop or a replica
+    if (next.automaticMode) {
+        if (const auto mode = automaticVirtualMode(next.modes, m_backend->outputs(), next.replicationSource, next.headsetView)) {
+            next.currentMode = mode;
+            next.desiredMode = mode->modeline();
+        }
+    }
 
     setState(next);
     m_information.initialVirtualMode.reset();

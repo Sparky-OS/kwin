@@ -12,6 +12,7 @@
 #include <QPointF>
 
 #include <chrono>
+#include <utility>
 
 #include <kwin_export.h>
 
@@ -161,6 +162,11 @@ public:
      */
     static qreal sunkLimit(const LogicalOutput *output);
     static qreal poppedLimit(const LogicalOutput *output);
+    /**
+     * How far an element may sit behind or in front of what it lies on, in pixels of a view 1920 wide.
+     * The two distances share the user's ElementLimit setting and use the corresponding display factors.
+     */
+    static std::pair<qreal, qreal> elementLimit(const LogicalOutput *output);
 
     /**
      * The depth of the nearest thing beneath @a window in the stack that lies under @a area (in

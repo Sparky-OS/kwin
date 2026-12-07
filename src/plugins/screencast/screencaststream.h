@@ -91,9 +91,13 @@ private:
     QList<const spa_pod *> buildFormats(bool fixate, char buffer[2048]);
     void updateParams();
     void resize(const QSize &resolution);
+    // Row 1034: the stream has the size its consumer asked for, not the output's; it does not follow the output.
+    bool m_consumerSized = false;
+    // Row 1034: the size last offered as the stream's default, the source's transmission size
+    QSize m_offeredSize;
     void coreFailed(const QString &errorMessage);
     void addCursorMetadata(spa_buffer *spaBuffer, Cursor *cursor);
-    void addHeader(spa_buffer *spaBuffer);
+    void addHeader(spa_buffer *spaBuffer, std::chrono::nanoseconds timestamp);
     void corruptHeader(spa_buffer *spaBuffer);
     void addDamage(spa_buffer *spaBuffer, const Region &damagedRegion);
     void newStreamParams();
@@ -103,6 +107,7 @@ private:
     pw_buffer *dequeueBuffer();
     void record(Contents contents);
     void bumpBufferAge(ScreenCastBuffer *renderedBuffer);
+    std::chrono::nanoseconds frameInterval() const;
 
     std::optional<ScreenCastDmaBufTextureParams> testCreateDmaBuf(const QSize &size, quint32 format, const ModifierList &modifiers);
 
@@ -136,7 +141,7 @@ private:
     bool m_hasDmaBuf = false;
     quint32 m_drmFormat = 0;
 
-    std::optional<std::chrono::steady_clock::time_point> m_lastSent;
+    std::optional<std::chrono::steady_clock::time_point> m_nextDue;
     QChronoTimer m_pendingFrame;
     Contents m_pendingContents = Content::None;
     QList<pw_buffer *> m_dequeuedBuffers;

@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include "effect/globals.h"
+
 #include <QQuickItem>
 #include <QUuid>
 
@@ -26,10 +28,10 @@ class WindowThumbnailSource : public QObject
     Q_OBJECT
 
 public:
-    WindowThumbnailSource(QQuickWindow *view, Window *handle);
+    WindowThumbnailSource(QQuickWindow *view, Window *handle, StereoEye eye = StereoEye::None);
     ~WindowThumbnailSource() override;
 
-    static std::shared_ptr<WindowThumbnailSource> getOrCreate(QQuickWindow *window, Window *handle);
+    static std::shared_ptr<WindowThumbnailSource> getOrCreate(QQuickWindow *window, Window *handle, StereoEye eye = StereoEye::None);
 
     struct Frame
     {
@@ -47,6 +49,9 @@ private:
 
     QPointer<QQuickWindow> m_view;
     QPointer<Window> m_handle;
+    // the view of a window that declares two (full side by side and the other stereo packings) drawn into
+    // the texture; None draws what an output that shows one picture shows, the left view
+    StereoEye m_eye = StereoEye::None;
 
     std::shared_ptr<GLTexture> m_offscreenTexture;
     std::unique_ptr<GLFramebuffer> m_offscreenTarget;
@@ -74,7 +79,24 @@ class WindowThumbnailItem : public QQuickItem
      */
     Q_PROPERTY(KWin::Window *client READ client WRITE setClient NOTIFY clientChanged)
 
+    /*!
+     * \qmlproperty enumeration WindowThumbnail::eye
+     *
+     * Which view of a window that declares two views (stereo content) the thumbnail shows:
+     * WindowThumbnail.Flat (the default) shows what an output with one picture shows, the left view;
+     * WindowThumbnail.LeftEye and WindowThumbnail.RightEye show that eye's view, so a scene drawn once
+     * per eye can show each eye its own view of the window. A window with one view looks the same in all three.
+     */
+    Q_PROPERTY(Eye eye READ eye WRITE setEye NOTIFY eyeChanged)
+
 public:
+    enum Eye {
+        Flat,
+        LeftEye,
+        RightEye,
+    };
+    Q_ENUM(Eye)
+
     explicit WindowThumbnailItem(QQuickItem *parent = nullptr);
     ~WindowThumbnailItem() override;
 
@@ -83,6 +105,9 @@ public:
 
     Window *client() const;
     void setClient(Window *client);
+
+    Eye eye() const;
+    void setEye(Eye eye);
 
     QSGTextureProvider *textureProvider() const override;
     bool isTextureProvider() const override;
@@ -95,6 +120,7 @@ protected:
 Q_SIGNALS:
     void wIdChanged();
     void clientChanged();
+    void eyeChanged();
 
 private Q_SLOTS:
     /**
@@ -117,6 +143,7 @@ private:
 
     QUuid m_wId;
     QPointer<Window> m_client;
+    Eye m_eye = Flat;
 
     mutable ThumbnailTextureProvider *m_provider = nullptr;
     std::shared_ptr<WindowThumbnailSource> m_source;

@@ -8,7 +8,10 @@
 #include "kwin_export.h"
 #include "wayland/qwayland-server-kde-stereo-content-v1.h"
 
+#include <utility>
+
 #include <QObject>
+#include <QUuid>
 #include <QPointer>
 
 #include <optional>
@@ -63,7 +66,8 @@ public:
     quint64 placeSerial() const;
 
     // sends the state unless it is the one this object last received
-    void sendState(bool awake, uint32_t outputEdges, qreal sunk, qreal popped);
+    void sendState(bool awake, uint32_t outputEdges, qreal sunk, qreal popped, uint32_t outputWidth = 0, const QUuid &outputId = {},
+                   const std::pair<qreal, qreal> &elementLimit = {1, 1});
 
 private:
     void kde_stereo_depth_v1_destroy_resource(Resource *resource) override;
@@ -78,6 +82,8 @@ private:
     quint64 m_placeSerial = 0;
     std::optional<std::pair<bool, uint32_t>> m_sent;
     std::optional<std::pair<qreal, qreal>> m_sentLimits;
+    std::optional<std::pair<uint32_t, QUuid>> m_sentOutput;
+    std::optional<std::pair<qreal, qreal>> m_sentElementLimit;
 };
 
 }

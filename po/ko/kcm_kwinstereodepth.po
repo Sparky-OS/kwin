@@ -1,0 +1,106 @@
+# Translation of kcm_kwinstereodepth.po into ko.
+# The 3D Depth settings page of Sparky Stereo OS.
+msgid ""
+msgstr ""
+"Project-Id-Version: kcm_kwinstereodepth\n"
+"PO-Revision-Date: 2026-10-16 03:00-0300\n"
+"Last-Translator: Sparky Stereo OS\n"
+"Language-Team: ko\n"
+"Language: ko\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: ui/main.qml
+msgid "How far the desktop's windows and menus reach behind and in front of the screen on a display in one of its 3D modes. The values are the distance between what the two eyes see, in pixels on a screen 1920 pixels wide, and grow and shrink with the screen. Zero switches that side off."
+msgstr "3D 모드인 디스플레이에서 데스크톱의 창과 메뉴가 화면 뒤와 앞으로 얼마나 멀리 나오는지 정합니다. 값은 두 눈이 보는 모습 사이의 거리이며, 너비 1920픽셀 화면 기준의 픽셀 수로, 화면 크기에 따라 커지고 작아집니다. 0이면 그쪽은 꺼집니다."
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Background depth:"
+msgstr "배경 깊이:"
+
+#: ui/main.qml
+msgctxt "@label no depth"
+msgid "Off"
+msgstr "끔"
+
+#: ui/main.qml
+#, kde-format
+msgctxt "@label pixels"
+msgid "%1 pixel"
+msgid_plural "%1 pixels"
+msgstr[0] "%1픽셀"
+
+#: ui/main.qml
+msgid "Inactive windows and the wallpaper sink behind the screen by up to this much. More depth: the background drifts further apart."
+msgstr "비활성 창과 배경 화면이 최대 이만큼 화면 뒤로 가라앉습니다. 깊이를 늘리면 배경의 두 이미지가 더 멀리 벌어집니다."
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Pop-out:"
+msgstr "튀어나옴:"
+
+#: ui/main.qml
+msgctxt "@label no pop-out"
+msgid "Off"
+msgstr "끔"
+
+#: ui/main.qml
+msgid "Menus, dialogs and tooltips of the active window come forward by up to this much. More pop-out: things near the screen's edges and long reading get harder."
+msgstr "활성 창의 메뉴, 대화 상자, 풍선 도움말이 최대 이만큼 앞으로 나옵니다. 더 튀어나오게 하면 화면 가장자리 근처의 요소와 오래 읽기가 더 힘들어집니다."
+
+#: ui/main.qml
+msgid "How far the desktop's effects reach while they play, in the same pixels. Effects may be bolder than where the windows sit, so these are separate. Zero keeps an effect flat on that side."
+msgstr "데스크톱 효과가 재생되는 동안 얼마나 멀리 닿는지 같은 픽셀 단위로 정합니다. 효과는 창이 놓인 위치보다 더 과감할 수 있으므로 따로 설정합니다. 0이면 그쪽에서 효과가 평평하게 유지됩니다."
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Effects, behind the screen:"
+msgstr "효과, 화면 뒤:"
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Effects, in front of the screen:"
+msgstr "효과, 화면 앞:"
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+#, kde-format
+msgctxt "@info %1 is a number of pixels, %2 how many of them at each side"
+msgid "%1 pixel of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgid_plural "%1 pixels of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgstr[0] "가라앉는 효과 때문에 배경 화면 너비에서 %1픽셀이 사라집니다(양쪽 각각 %2픽셀)."
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+#, kde-format
+msgctxt "@info %1 is a number of pixels, %2 how many of them at each side, %3 a screen's name"
+msgid "%3: %1 pixel of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgid_plural "%3: %1 pixels of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgstr[0] "%3: 가라앉는 효과 때문에 배경 화면 너비에서 %1픽셀이 사라집니다(양쪽 각각 %2픽셀)."
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+msgctxt "@info"
+msgid "Videos with pop effects are not expected to be comfortable with widgets or other things over it."
+msgstr "튀어나오는 효과가 있는 동영상은 그 위에 위젯이나 다른 것이 있으면 편안하게 보기 어렵습니다."
+
+msgid "Menus, tooltips and notifications on a screen that shows 3D keep at least this far from the screen's edges, so a popped-out menu is never cut by the edge."
+msgstr "3D를 표시하는 화면에서 메뉴, 풍선 도움말 및 알림은 화면 가장자리에서 이 거리 이상 떨어져 있습니다. 화면 앞으로 나온 메뉴가 가장자리에서 잘리지 않게 합니다."
+
+msgctxt "@label no border"
+msgid "Off"
+msgstr "끔"
+
+msgctxt "@label:slider"
+msgid "Popup border:"
+msgstr "팝업 여백:"
+
+msgctxt "@label:textbox"
+msgid "Element limit:"
+msgstr "요소 깊이 한도:"
+
+msgid "Sets how far parts inside a window move in depth, for example a page over its desk or a button over its panel. Zero keeps them flat."
+msgstr "창 안의 요소가 깊이 방향으로 얼마나 이동할지 설정합니다. 배경 위의 페이지나 패널 위의 버튼이 그 예입니다. 0으로 설정하면 평면에 유지됩니다."

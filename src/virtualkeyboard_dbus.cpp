@@ -8,6 +8,8 @@
 */
 #include "virtualkeyboard_dbus.h"
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusReply>
 
 namespace KWin
 {
@@ -24,6 +26,7 @@ VirtualKeyboardDBus::VirtualKeyboardDBus(InputMethod *parent)
     connect(parent, &InputMethod::visibleChanged, this, &VirtualKeyboardDBus::visibleChanged);
     connect(parent, &InputMethod::availableChanged, this, &VirtualKeyboardDBus::availableChanged);
     connect(parent, &InputMethod::activeClientSupportsTextInputChanged, this, &VirtualKeyboardDBus::activeClientSupportsTextInputChanged);
+    connect(parent, &InputMethod::showRequested, this, &VirtualKeyboardDBus::showRequested);
 }
 
 VirtualKeyboardDBus::~VirtualKeyboardDBus() = default;
@@ -76,6 +79,21 @@ bool VirtualKeyboardDBus::willShowOnActive() const
 void VirtualKeyboardDBus::forceActivate()
 {
     m_inputMethod->forceActivate();
+}
+
+void VirtualKeyboardDBus::setOnScreenKeyboardShown(bool shown)
+{
+    if (!calledFromDBus()) {
+        return;
+    }
+    // the keyboard's window is found by the process that says it is shown: no coordinates are taken from the caller
+    const QString caller = message().service();
+    const QDBusReply<uint> pid = connection().interface()->servicePid(caller);
+    if (!pid.isValid() || pid.value() == 0) {
+        sendErrorReply(QDBusError::AccessDenied, QStringLiteral("The process of %1 is not known: its on-screen keyboard cannot be kept clear of").arg(caller));
+        return;
+    }
+    m_inputMethod->setOnScreenKeyboardShown(pid.value(), shown, caller);
 }
 
 }

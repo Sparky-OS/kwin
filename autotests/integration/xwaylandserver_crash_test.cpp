@@ -33,6 +33,7 @@ private Q_SLOTS:
 void XwaylandServerCrashTest::initTestCase()
 {
     qRegisterMetaType<X11Window *>();
+    qRegisterMetaType<Window *>();
     QVERIFY(waylandServer()->init(qAppName()));
 
     KSharedConfig::Ptr config = KSharedConfig::openConfig(QString(), KConfig::SimpleConfig);
@@ -80,6 +81,8 @@ void XwaylandServerCrashTest::testCrash()
     QPointer<X11Window> window = windowCreatedSpy.last().first().value<X11Window *>();
     QVERIFY(window);
     QVERIFY(window->isDecorated());
+    workspace()->activateWindow(window);
+    QTRY_COMPARE(workspace()->activeWindow(), window.data());
 
     // Create an override-redirect window.
     xcb_window_t windowId2 = xcb_generate_id(c.get());
@@ -98,6 +101,7 @@ void XwaylandServerCrashTest::testCrash()
     QVERIFY(unmanaged);
 
     // Let's pretend that the Xwayland process has crashed.
+    QSignalSpy windowActivatedSpy(workspace(), &Workspace::windowActivated);
     QSignalSpy x11ConnectionChangedSpy(kwinApp(), &Application::x11ConnectionChanged);
     Xwl::Xwayland *xwayland = static_cast<Xwl::Xwayland *>(kwinApp()->xwayland());
     xwayland->xwaylandLauncher()->process()->terminate();
@@ -109,6 +113,12 @@ void XwaylandServerCrashTest::testCrash()
     QTRY_VERIFY(!unmanaged);
     QCOMPARE(kwinApp()->x11Connection(), nullptr);
     QCOMPARE(kwinApp()->x11RootWindow(), XCB_WINDOW_NONE);
+
+    // The selected window went with Xwayland. Nothing was selected after it, so the compositor says that no window is
+    // selected, as it does for every other change, and effects and scripts do not keep the window (queue row 862).
+    QCOMPARE(workspace()->activeWindow(), nullptr);
+    QVERIFY(!windowActivatedSpy.isEmpty());
+    QCOMPARE(windowActivatedSpy.last().first().value<Window *>(), nullptr);
 
     // Render a frame to ensure that the compositor doesn't crash.
     kwinApp()->scene()->addRepaintFull();

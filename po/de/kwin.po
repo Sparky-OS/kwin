@@ -5615,3 +5615,134 @@ msgstr "Xwayland ist abgestürzt"
 #~| msgid "Keep Window on All Desktops"
 #~ msgid "for windows on all desktops: Ctrl+F11"
 #~ msgstr "Fenster auf allen Arbeitsflächen anzeigen"
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view"
+msgstr "Ansicht für Throw (senden)"
+
+
+#. Stereo headset Throw interface.
+msgid "Fit the whole desktop"
+msgstr "Gesamten Desktop einpassen"
+
+
+#. Stereo headset Throw interface.
+msgid "Full height with panning"
+msgstr "Volle Höhe mit Verschieben"
+
+
+#. Stereo headset Throw interface.
+msgid "Zoom a region"
+msgstr "Einen Bereich vergrößern"
+
+
+#. Stereo headset Throw interface.
+msgid "Follow the pointer"
+msgstr "Dem Zeiger folgen"
+
+
+#. Stereo headset Throw interface.
+msgid "Center the active window in the headset view"
+msgstr "Aktives Fenster in der Headset-Ansicht zentrieren"
+
+
+#. Stereo headset Throw interface.
+msgid "Preview the view size…"
+msgstr "Vorschau der Ansichtsgröße…"
+
+
+#. Stereo headset Throw interface.
+msgid "Standalone display and KDE scale…"
+msgstr "Eigenständiges Display und KDE-Skalierung…"
+
+
+#. Stereo headset Throw interface.
+msgid "Headset:"
+msgstr "Headset:"
+
+
+#. Stereo headset Throw interface.
+msgid "Mirrored view:"
+msgstr "Gespiegelte Ansicht:"
+
+
+#. Stereo headset Throw interface.
+msgid "Zoom:"
+msgstr "Vergrößerung:"
+
+
+#. Stereo headset Throw interface.
+msgid "Horizontal center:"
+msgstr "Horizontale Mitte:"
+
+
+#. Stereo headset Throw interface.
+msgid "Vertical center:"
+msgstr "Vertikale Mitte:"
+
+
+#. Stereo headset Throw interface.
+msgid "These settings affect the headset’s mirrored Throw view. The real monitor and its windows keep their placement."
+msgstr "Diese Einstellungen ändern die im Headset gespiegelte Ansicht für Throw. Der physische Monitor und seine Fenster bleiben an ihrer Position."
+
+
+#. Stereo headset Throw interface.
+msgid "Start Throwing to a headset, then open this window again."
+msgstr "Starten Sie Throw (senden) an ein Headset und öffnen Sie dieses Fenster erneut."
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view saved."
+msgstr "Ansicht für Throw gespeichert."
+
+
+#. Stereo headset Throw interface.
+msgid "The Throw view could not be saved. Check that the headset is still connected."
+msgstr "Die Ansicht für Throw konnte nicht gespeichert werden. Prüfen Sie, ob das Headset noch verbunden ist."
+
+
+#. Stereo headset Throw interface.
+msgid "Throw view preview"
+msgstr "Vorschau der Ansicht für Throw"
+
+
+#. Stereo headset Throw interface.
+msgid "Blue is the source desktop. White is the selected region. Pointer or active-window following moves this region. This diagram changes no display settings."
+msgstr "Blau ist der Quell-Desktop. Weiß ist der ausgewählte Bereich. Beim Folgen des Zeigers oder aktiven Fensters bewegt sich dieser Bereich. Dieses Diagramm ändert keine Anzeigeeinstellungen."
+
+#. Stereo 3D (Sparky Stereo OS)
+msgid "Invalid side by side (full) timing"
+msgstr "Ungültiges Timing für Side-by-Side (voll)"
+
+#. Stereo 3D (Sparky Stereo OS)
+msgid "Invalid stereo depth setting"
+msgstr "Ungültige Stereo-Tiefeneinstellung"
+
+msgid "Invalid iZ3D option"
+msgstr "Ungültige iZ3D-Option"
+
+msgid "Invalid stereo format toggle value"
+msgstr "Ungültiger Wert für den Schalter des Stereoformats"
+
+msgid "Invalid stereo glasses value"
+msgstr "Ungültiger Wert für die Einstellung der 3D-Brille"
+
+msgid "Invalid stereo pair value"
+msgstr "Ungültiger Wert für das Stereopaar"
+
+msgid "Invalid swap eyes value"
+msgstr "Ungültiger Wert für das Vertauschen der Augen"
+
+msgid "Virtual panel configuration could not be applied"
+msgstr "Die Konfiguration der virtuellen Leiste konnte nicht angewendet werden"
+
+msgid "Virtual panel properties are not supported"
+msgstr "Die Eigenschaften der virtuellen Leiste werden nicht unterstützt"
+
+#. Stereo Throw: the window menu lists the network screens under Throw to.
+#: src/useractions.cpp
+#, kde-format
+msgctxt "@item:inmenu the network screens (Cast devices, phones) a window can be thrown to"
+msgid "Throw &to"
+msgstr "Throw (senden) &an"

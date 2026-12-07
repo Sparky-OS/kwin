@@ -86,6 +86,9 @@ public:
     std::optional<bool> otherStereoFormats;
     std::optional<bool> stereoGlasses;
     std::optional<HeadsetView> headsetView;
+    // Row 1034: the size a split-eye panel's picture is sent at (empty: automatic), and automatic mode
+    std::optional<QSize> transmissionSize;
+    std::optional<bool> automaticMode;
 };
 
 class KWIN_EXPORT OutputConfiguration

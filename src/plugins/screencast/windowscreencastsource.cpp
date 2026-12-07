@@ -9,8 +9,6 @@
 #include "screencastutils.h"
 
 #include "compositor.h"
-#include "core/backendoutput.h"
-#include "core/renderloop.h"
 #include "core/rendertarget.h"
 #include "core/renderviewport.h"
 #include "effect/effect.h"
@@ -27,8 +25,8 @@
 namespace KWin
 {
 
-WindowScreenCastSource::WindowScreenCastSource(Window *window)
-    : ScreenCastSource()
+WindowScreenCastSource::WindowScreenCastSource(Window *window, bool stereo)
+    : ScreenCastSource(stereo)
 {
     add(window);
 
@@ -93,7 +91,7 @@ quint32 WindowScreenCastSource::drmFormat() const
 
 QSize WindowScreenCastSource::textureSize() const
 {
-    return (boundingRect().size() * m_windows[0]->targetScale()).toSize();
+    return packedSize((boundingRect().size() * m_windows[0]->targetScale()).toSize());
 }
 
 qreal WindowScreenCastSource::devicePixelRatio() const
@@ -122,6 +120,16 @@ Region WindowScreenCastSource::render(QImage *target, const Region &bufferDamage
 
 Region WindowScreenCastSource::render(GLFramebuffer *target, const Region &bufferDamage)
 {
+    if (isStereo()) {
+        return renderStereoPair(target, [this](GLFramebuffer *eye) {
+            return renderView(eye);
+        });
+    }
+    return renderView(target);
+}
+
+Region WindowScreenCastSource::renderView(GLFramebuffer *target)
+{
     RenderTarget renderTarget(target);
     RenderViewport viewport(boundingRect(), devicePixelRatio(), renderTarget, QPoint());
 
@@ -138,11 +146,6 @@ Region WindowScreenCastSource::render(GLFramebuffer *target, const Region &buffe
     }
     scene->renderer()->endFrame();
     return Rect(QPoint(), target->size());
-}
-
-std::chrono::nanoseconds WindowScreenCastSource::clock() const
-{
-    return m_windows[0]->output()->backendOutput()->renderLoop()->lastPresentationTimestamp();
 }
 
 uint WindowScreenCastSource::refreshRate() const

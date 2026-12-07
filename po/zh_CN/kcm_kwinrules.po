@@ -980,3 +980,16 @@ msgstr "(%1, %2)"
 msgctxt "(x, y) coordinates separator in size/position"
 msgid "x"
 msgstr "x"
+
+msgid "None (2D)"
+msgstr "无（2D）"
+
+msgid "Side by side (full), left eye first"
+msgstr "并排（全宽），左眼优先"
+
+msgid "Stereo content"
+msgstr "立体内容"
+
+msgctxt "@info:tooltip"
+msgid "The window's picture holds two views, one for each eye. In a 3D mode each view goes to its eye, with anaglyph the two are mixed, and otherwise the left view is shown."
+msgstr "窗口图像包含两个视图，每只眼睛一个。在 3D 模式下，每个视图分别显示给对应的眼睛。色差模式会混合两个视图，其他模式则显示左视图。"

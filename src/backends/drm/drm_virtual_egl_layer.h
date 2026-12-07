@@ -36,6 +36,8 @@ public:
     std::optional<OutputLayerBeginFrameInfo> doBeginFrame() override;
     bool doEndFrame(const Region &renderedDeviceRegion, const Region &damagedDeviceRegion, OutputFrame *frame) override;
     void releaseBuffers() override;
+    bool canCopyEyes(const StereoEyePair &eyes) const override;
+    std::shared_ptr<const ColorConversionTable> eyesConversion(const StereoEyePair &eyes) const override;
     DrmDevice *scanoutDevice() const override;
     FormatModifierMap supportedDrmFormats() const override;
 

@@ -281,6 +281,10 @@
             <default>4</default>
             <min>0</min>
         </entry>
+        <entry name="ElementLimit" type="Double">
+            <default>1</default>
+            <min>0</min>
+        </entry>
         <entry name="PopupBorder" type="Double">
             <default>10</default>
             <min>0</min>

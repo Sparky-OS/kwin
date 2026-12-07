@@ -1,0 +1,106 @@
+# Translation of kcm_kwinstereodepth.po into ja.
+# The 3D Depth settings page of Sparky Stereo OS.
+msgid ""
+msgstr ""
+"Project-Id-Version: kcm_kwinstereodepth\n"
+"PO-Revision-Date: 2026-10-16 03:00-0300\n"
+"Last-Translator: Sparky Stereo OS\n"
+"Language-Team: ja\n"
+"Language: ja\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: ui/main.qml
+msgid "How far the desktop's windows and menus reach behind and in front of the screen on a display in one of its 3D modes. The values are the distance between what the two eyes see, in pixels on a screen 1920 pixels wide, and grow and shrink with the screen. Zero switches that side off."
+msgstr "3D モードのディスプレイで、デスクトップのウィンドウやメニューが画面の奥と手前にどこまで出るかを設定します。値は左右の目に見える像のずれで、幅 1920 ピクセルの画面でのピクセル数です。画面の大きさに合わせて増減します。0 にするとその側は無効になります。"
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Background depth:"
+msgstr "背景の奥行き:"
+
+#: ui/main.qml
+msgctxt "@label no depth"
+msgid "Off"
+msgstr "オフ"
+
+#: ui/main.qml
+#, kde-format
+msgctxt "@label pixels"
+msgid "%1 pixel"
+msgid_plural "%1 pixels"
+msgstr[0] "%1 ピクセル"
+
+#: ui/main.qml
+msgid "Inactive windows and the wallpaper sink behind the screen by up to this much. More depth: the background drifts further apart."
+msgstr "非アクティブなウィンドウと壁紙は、最大でこの量だけ画面の奥に沈みます。奥行きを増やすと、背景の左右の像のずれが大きくなります。"
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Pop-out:"
+msgstr "飛び出し:"
+
+#: ui/main.qml
+msgctxt "@label no pop-out"
+msgid "Off"
+msgstr "オフ"
+
+#: ui/main.qml
+msgid "Menus, dialogs and tooltips of the active window come forward by up to this much. More pop-out: things near the screen's edges and long reading get harder."
+msgstr "アクティブなウィンドウのメニュー、ダイアログ、ツールチップは、最大でこの量だけ手前に出ます。飛び出しを増やすと、画面の端に近いものや長時間の読書がつらくなります。"
+
+#: ui/main.qml
+msgid "How far the desktop's effects reach while they play, in the same pixels. Effects may be bolder than where the windows sit, so these are separate. Zero keeps an effect flat on that side."
+msgstr "デスクトップのエフェクトが再生中にどこまで届くかを、同じピクセル単位で設定します。エフェクトはウィンドウの位置より大胆でもよいため、別の設定になっています。0 にするとその側ではエフェクトが平らなままです。"
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Effects, behind the screen:"
+msgstr "エフェクト (画面の奥):"
+
+#: ui/main.qml
+msgctxt "@label:slider"
+msgid "Effects, in front of the screen:"
+msgstr "エフェクト (画面の手前):"
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+#, kde-format
+msgctxt "@info %1 is a number of pixels, %2 how many of them at each side"
+msgid "%1 pixel of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgid_plural "%1 pixels of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgstr[0] "沈み込み効果により、壁紙の幅のうち %1 ピクセルが失われます (左右それぞれ %2 ピクセル)。"
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+#, kde-format
+msgctxt "@info %1 is a number of pixels, %2 how many of them at each side, %3 a screen's name"
+msgid "%3: %1 pixel of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgid_plural "%3: %1 pixels of the wallpaper's width will be lost to the sunk effect, %2 at each side."
+msgstr[0] "%3: 沈み込み効果により、壁紙の幅のうち %1 ピクセルが失われます (左右それぞれ %2 ピクセル)。"
+
+#. Stereo 3D (Sparky Stereo OS), what a sunk wallpaper loses at the sides on a screen in a 3D mode
+#: ui/main.qml
+msgctxt "@info"
+msgid "Videos with pop effects are not expected to be comfortable with widgets or other things over it."
+msgstr "飛び出し効果のある動画は、上にウィジェットやほかのものが重なると、快適に見られることは想定されていません。"
+
+msgid "Menus, tooltips and notifications on a screen that shows 3D keep at least this far from the screen's edges, so a popped-out menu is never cut by the edge."
+msgstr "3D を表示している画面では、メニュー、ツールチップ、通知を画面の端から少なくともこの距離だけ離します。飛び出したメニューが画面の端で切れるのを防ぎます。"
+
+msgctxt "@label no border"
+msgid "Off"
+msgstr "オフ"
+
+msgctxt "@label:slider"
+msgid "Popup border:"
+msgstr "ポップアップの余白:"
+
+msgctxt "@label:textbox"
+msgid "Element limit:"
+msgstr "要素の奥行きの上限:"
+
+msgid "Sets how far parts inside a window move in depth, for example a page over its desk or a button over its panel. Zero keeps them flat."
+msgstr "ウィンドウ内の要素を奥行き方向にどれだけ動かすかを設定します。たとえば、背景の上のページや、パネルの上のボタンです。0 にすると平面のままになります。"

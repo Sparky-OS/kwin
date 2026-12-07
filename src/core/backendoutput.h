@@ -90,6 +90,8 @@ public:
         SideBySideFullTiming = 1 << 22,
         StereoDepth = 1 << 23,
         StereoGlasses = 1 << 24,
+        TransmissionSize = 1 << 25,
+        AutomaticMode = 1 << 26,
     };
     Q_DECLARE_FLAGS(Capabilities, Capability)
 
@@ -262,6 +264,14 @@ public:
 
     bool isPlaceholder() const;
     bool isNetworked() const;
+    /**
+     * A network screen that is not split into eyes: it offers the 3D formats and the eye swap of a monitor.
+     */
+    bool offersNetworkFormats() const;
+    /**
+     * The 2D modes of @p modes with the format twins a network screen offers for the given switches.
+     */
+    static QList<std::shared_ptr<OutputMode>> withNetworkFormatModes(const QList<std::shared_ptr<OutputMode>> &modes, bool anaglyph, bool otherStereoFormats);
     bool isNonDesktop() const;
     OutputTransform panelOrientation() const;
     bool wideColorGamut() const;
@@ -397,6 +407,34 @@ public:
      * glasses the output configuration store knows by their EDID, off for every other output.
      */
     bool stereoGlasses() const;
+    /**
+     * Row 1034: an output whose picture is sent over a link (a phone's or a headset's split-eye screen) has a
+     * transmission size beside its mode: the size of the whole picture sent, both eyes, empty for automatic.
+     * Automatic sends the picture at its own size, scaled down by one factor to fit transmissionBound().
+     */
+    QSize transmissionSize() const;
+    /**
+     * The largest picture the device at the other end shows, as the client that made the output declared it.
+     */
+    QSize transmissionBound() const;
+    /**
+     * The size the output's own stream sends now, empty while nothing is sent.
+     */
+    QSize transmissionSent() const;
+    void setTransmissionSent(const QSize &size);
+    /**
+     * Whether the compositor chooses the output's mode itself: the device's own size while it shows its own
+     * desktop, the replicated screen's size while it replicates one. Off, the mode is the one the person chose.
+     */
+    bool automaticMode() const;
+    /**
+     * The mode automatic mode takes among @a modes for a replication source @a replicationSource (empty: none),
+     * the source found among @a outputs; a mode of the source's size is made when the list has none. The source's
+     * size is taken only in the Fit view of @a view: the full-height and zoom views the person chose show part of the
+     * source at the panel's own size, so the panel keeps its own size per eye for them.
+     */
+    std::shared_ptr<OutputMode> automaticVirtualMode(QList<std::shared_ptr<OutputMode>> &modes, const QList<BackendOutput *> &outputs, const QString &replicationSource,
+                                                     const HeadsetView &view) const;
     uint32_t abmLevel() const;
 
 Q_SIGNALS:
@@ -477,6 +515,9 @@ Q_SIGNALS:
     void hdrColorProfileSourceChanged();
     void stereoFormatsChanged();
     void stereoGlassesChanged();
+    void transmissionSizeChanged();
+    void transmissionSentChanged();
+    void automaticModeChanged();
     void abmLevelChanged();
 
 protected:
@@ -505,6 +546,7 @@ protected:
         std::optional<uint32_t> minVrrRefreshRateHz;
         bool splitEyeDisplay = false;
         std::optional<OutputModeline> initialVirtualMode;
+        QSize transmissionBound;
     };
 
     struct State
@@ -583,6 +625,8 @@ protected:
         bool otherStereoFormats = false;
         bool stereoGlasses = false;
         HeadsetView headsetView;
+        QSize transmissionSize;
+        bool automaticMode = false;
     };
 
     void setInformation(const Information &information);
@@ -591,6 +635,7 @@ protected:
 
     State m_state;
     Information m_information;
+    QSize m_transmissionSent;
     int m_refCount = 1;
 };
 

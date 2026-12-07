@@ -23,8 +23,8 @@
 namespace KWin
 {
 
-RegionScreenCastSource::RegionScreenCastSource(const Rect &region, qreal scale, std::optional<pid_t> pidToHide)
-    : ScreenCastSource()
+RegionScreenCastSource::RegionScreenCastSource(const Rect &region, qreal scale, std::optional<pid_t> pidToHide, bool stereo)
+    : ScreenCastSource(stereo)
     , m_region(region)
     , m_scale(scale)
     , m_pidToHide(pidToHide)
@@ -50,7 +50,7 @@ RegionScreenCastSource::~RegionScreenCastSource()
 
 QSize RegionScreenCastSource::textureSize() const
 {
-    return m_region.size() * m_scale;
+    return packedSize(m_region.size() * m_scale);
 }
 
 qreal RegionScreenCastSource::devicePixelRatio() const
@@ -63,11 +63,6 @@ quint32 RegionScreenCastSource::drmFormat() const
     return DRM_FORMAT_ARGB8888;
 }
 
-std::chrono::nanoseconds RegionScreenCastSource::clock() const
-{
-    return m_last;
-}
-
 void RegionScreenCastSource::setRenderCursor(bool enable)
 {
     m_renderCursor = enable;
@@ -78,7 +73,16 @@ void RegionScreenCastSource::setRenderCursor(bool enable)
 
 Region RegionScreenCastSource::render(GLFramebuffer *target, const Region &bufferRepair)
 {
-    m_last = std::chrono::steady_clock::now().time_since_epoch();
+    if (isStereo()) {
+        return renderStereoPair(target, [this](GLFramebuffer *eye) {
+            return renderView(eye, Rect(QPoint(), eye->size()));
+        });
+    }
+    return renderView(target, bufferRepair);
+}
+
+Region RegionScreenCastSource::renderView(GLFramebuffer *target, const Region &bufferRepair)
+{
     m_layer->setFramebuffer(target, bufferRepair & Rect(QPoint(), target->size()));
     if (!m_layer->preparePresentationTest()) {
         return Region{};
@@ -96,7 +100,7 @@ Region RegionScreenCastSource::render(GLFramebuffer *target, const Region &buffe
     if (!m_layer->endFrame(repaints, bufferDamage, nullptr)) {
         return Region{};
     }
-    return bufferDamage;
+    return isStereo() ? repaints : bufferDamage;
 }
 
 Region RegionScreenCastSource::render(QImage *target, const Region &bufferRepair)

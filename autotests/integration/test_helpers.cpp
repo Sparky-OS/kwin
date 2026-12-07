@@ -2093,7 +2093,23 @@ void StereoDepthV1::kde_stereo_depth_v1_depth_limits(wl_fixed_t sunk, wl_fixed_t
     this->sunk = wl_fixed_to_double(sunk);
     this->popped = wl_fixed_to_double(popped);
     limits++;
+    order += 'l';
     Q_EMIT limitsReceived();
+}
+
+void StereoDepthV1::kde_stereo_depth_v1_output_width(uint32_t width)
+{
+    Q_UNUSED(width);
+    order += 'w';
+}
+
+void StereoDepthV1::kde_stereo_depth_v1_element_limit(wl_fixed_t behind, wl_fixed_t in_front)
+{
+    elementBehind = wl_fixed_to_double(behind);
+    elementInFront = wl_fixed_to_double(in_front);
+    elementLimits++;
+    // a new group starts
+    order = QByteArrayLiteral("e");
 }
 
 FifoManagerV1::FifoManagerV1(::wl_registry *registry, uint32_t id, int version)

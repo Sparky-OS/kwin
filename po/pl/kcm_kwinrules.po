@@ -1506,3 +1506,16 @@ msgstr "x"
 
 #~ msgid "Strictly obey geometry"
 #~ msgstr "Ściśle przestrzegaj geometrii"
+
+msgid "None (2D)"
+msgstr "Brak (2D)"
+
+msgid "Side by side (full), left eye first"
+msgstr "Obok siebie (pełny), najpierw lewe oko"
+
+msgid "Stereo content"
+msgstr "Treść stereoskopowa"
+
+msgctxt "@info:tooltip"
+msgid "The window's picture holds two views, one for each eye. In a 3D mode each view goes to its eye, with anaglyph the two are mixed, and otherwise the left view is shown."
+msgstr "Obraz okna zawiera dwa widoki, po jednym dla każdego oka. W trybie 3D każde oko widzi swój widok, w anaglifie oba są łączone, a w pozostałych przypadkach wyświetlany jest lewy widok."

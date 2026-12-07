@@ -104,11 +104,15 @@ void StereoDepthStates::update()
         const bool awake = StereoDepth::isAwake(window);
         const Qt::Edges edges = StereoDepth::outputEdges(window);
         // the limits of the output the window mainly sits on: the person's, built on that display
-        const qreal sunk = StereoDepth::sunkLimit(window->output());
-        const qreal popped = StereoDepth::poppedLimit(window->output());
-        surface->traverseTree([awake, edges, sunk, popped](SurfaceInterface *child) {
+        const LogicalOutput *output = window->output();
+        const qreal sunk = StereoDepth::sunkLimit(output);
+        const qreal popped = StereoDepth::poppedLimit(output);
+        const auto element = StereoDepth::elementLimit(output);
+        const uint32_t outputWidth = output ? output->pixelSize().width() : 0;
+        const QUuid outputId = output ? QUuid(output->backendOutput()->uuid()) : QUuid();
+        surface->traverseTree([awake, edges, sunk, popped, outputWidth, outputId, element](SurfaceInterface *child) {
             if (child->followsStereoDepth()) {
-                child->setStereoDepthState(awake, edges, sunk, popped);
+                child->setStereoDepthState(awake, edges, sunk, popped, outputWidth, outputId, element);
             }
         });
     }

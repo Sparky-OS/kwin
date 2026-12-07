@@ -108,6 +108,9 @@ private:
         std::optional<bool> otherStereoFormats;
         std::optional<bool> stereoGlasses;
         std::optional<HeadsetView> headsetView;
+        // Row 1034: a split-eye panel's automatic mode and the size its picture is sent at (empty: automatic)
+        std::optional<bool> automaticMode;
+        std::optional<QSize> transmissionSize;
     };
     struct SetupState
     {

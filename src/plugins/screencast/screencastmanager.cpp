@@ -26,6 +26,8 @@
 
 #include <KLocalizedString>
 
+#include <algorithm>
+
 namespace KWin
 {
 
@@ -64,7 +66,8 @@ void ScreencastManager::streamWindow(ScreencastStreamV1Interface *waylandStream,
         return;
     }
 
-    auto stream = new ScreenCastStream(new WindowScreenCastSource(window), getPipewireConnection(), this);
+    const bool stereo = !waylandStream->forceMono() && window->output()->hasStereoEyes();
+    auto stream = new ScreenCastStream(new WindowScreenCastSource(window, stereo), getPipewireConnection(), this);
     stream->setObjectName(window->desktopFileName());
     stream->setCursorMode(mode);
 
@@ -108,14 +111,23 @@ void ScreencastManager::streamVirtualPanel(ScreencastStreamV1Interface *stream, 
     auto backend = kwinApp()->outputBackend();
     auto panelProperties = properties;
     panelProperties.networked = true;
+    // Row 1034: a split-eye panel offers the desktop sizes of the computer's own screens among its modes
+    for (BackendOutput *screen : backend->outputs()) {
+        if (screen->isEnabled() && !screen->isNetworked() && !screen->isPlaceholder() && !screen->isNonDesktop() && !screen->viewSize().isEmpty()
+            && !panelProperties.screenSizes.contains(screen->viewSize())) {
+            panelProperties.screenSizes.push_back(screen->viewSize());
+        }
+    }
     auto output = backend->createVirtualOutput(panelProperties);
     if (!output) {
         stream->sendFailed(i18n("Virtual panel properties are not supported"));
         return;
     }
     auto logical = workspace()->findOutput(output);
+    // a split-eye panel (a headset) has its eyes from the start; a network screen without split eyes may come back in
+    // the 3D format the person chose for that device, and then it has eyes too
     if (!logical || output->modeSize() != properties.pixelSize || output->refreshRate() != int(properties.refreshRate)
-        || output->hasStereoEyes() != properties.splitEye) {
+        || output->isSplitEyeDisplay() != properties.splitEye || (properties.splitEye && !output->hasStereoEyes())) {
         backend->removeVirtualOutput(output);
         stream->sendFailed(i18n("Virtual panel configuration could not be applied"));
         return;
@@ -153,7 +165,8 @@ void ScreencastManager::streamOutput(ScreencastStreamV1Interface *waylandStream,
         return;
     }
 
-    auto stream = new ScreenCastStream(new OutputScreenCastSource(streamOutput, getPid(waylandStream)), getPipewireConnection(), this);
+    const bool stereo = !waylandStream->forceMono() && streamOutput->hasStereoEyes();
+    auto stream = new ScreenCastStream(new OutputScreenCastSource(streamOutput, getPid(waylandStream), stereo), getPipewireConnection(), this);
     stream->setObjectName(streamOutput->name());
     stream->setCursorMode(mode);
 
@@ -195,7 +208,10 @@ void ScreencastManager::streamRegion(ScreencastStreamV1Interface *waylandStream,
         scale = devicePixelRatioForRegion(geometry);
     }
 
-    auto source = new RegionScreenCastSource(geometry, scale, getPid(waylandStream));
+    const bool stereo = !waylandStream->forceMono() && std::ranges::any_of(workspace()->outputs(), [&geometry](LogicalOutput *output) {
+        return output->hasStereoEyes() && output->geometry().intersects(geometry);
+    });
+    auto source = new RegionScreenCastSource(geometry, scale, getPid(waylandStream), stereo);
     auto stream = new ScreenCastStream(source, getPipewireConnection(), this);
     stream->setObjectName(rectToString(geometry));
     stream->setCursorMode(mode);

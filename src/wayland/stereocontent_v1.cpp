@@ -16,7 +16,7 @@
 namespace KWin
 {
 
-static constexpr uint32_t s_version = 5;
+static constexpr uint32_t s_version = 7;
 
 static constexpr StereoContent toStereoContent(uint32_t content)
 {
@@ -59,7 +59,7 @@ void StereoContentManagerV1::kde_stereo_content_manager_v1_get_depth(Resource *r
     }
     // a surface whose state is known tells a new follower at once
     if (const auto state = SurfaceInterfacePrivate::get(surf)->stereoDepthState) {
-        depth->sendState(state->awake, state->outputEdges, state->sunk, state->popped);
+        depth->sendState(state->awake, state->outputEdges, state->sunk, state->popped, state->outputWidth, state->outputId, state->elementLimit);
     }
 }
 
@@ -168,7 +168,8 @@ quint64 StereoDepthSurfaceV1::placeSerial() const
     return m_placeSerial;
 }
 
-void StereoDepthSurfaceV1::sendState(bool awake, uint32_t outputEdges, qreal sunk, qreal popped)
+void StereoDepthSurfaceV1::sendState(bool awake, uint32_t outputEdges, qreal sunk, qreal popped, uint32_t outputWidth, const QUuid &outputId,
+                                     const std::pair<qreal, qreal> &elementLimit)
 {
     if (!m_surface) {
         return;
@@ -179,8 +180,21 @@ void StereoDepthSurfaceV1::sendState(bool awake, uint32_t outputEdges, qreal sun
         send_depth_state(awake ? 1 : 0, outputEdges);
     }
     const auto limits = std::make_pair(sunk, popped);
-    if (resource()->version() >= KDE_STEREO_DEPTH_V1_DEPTH_LIMITS_SINCE_VERSION && m_sentLimits != limits) {
+    const auto output = std::make_pair(outputWidth, outputId);
+    const bool hasOutputWidth = resource()->version() >= KDE_STEREO_DEPTH_V1_OUTPUT_WIDTH_SINCE_VERSION;
+    // since version 7 the element limit opens the group that depth_limits ends
+    const bool hasElementLimit = resource()->version() >= KDE_STEREO_DEPTH_V1_ELEMENT_LIMIT_SINCE_VERSION;
+    if (resource()->version() >= KDE_STEREO_DEPTH_V1_DEPTH_LIMITS_SINCE_VERSION
+        && (m_sentLimits != limits || (hasOutputWidth && m_sentOutput != output) || (hasElementLimit && m_sentElementLimit != elementLimit))) {
         m_sentLimits = limits;
+        m_sentOutput = output;
+        m_sentElementLimit = elementLimit;
+        if (hasElementLimit) {
+            send_element_limit(wl_fixed_from_double(elementLimit.first), wl_fixed_from_double(elementLimit.second));
+        }
+        if (hasOutputWidth) {
+            send_output_width(outputWidth);
+        }
         send_depth_limits(wl_fixed_from_double(sunk), wl_fixed_from_double(popped));
     }
 }

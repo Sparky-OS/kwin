@@ -8,6 +8,7 @@
 
 #include <KWayland/Client/subsurface.h>
 
+#include "core/backendoutput.h"
 #include "core/output.h"
 #include "core/outputconfiguration.h"
 #include "effect/globals.h"
@@ -19,10 +20,13 @@
 #include "window.h"
 #include "workspace.h"
 
+#include <KConfigGroup>
 #include <KWayland/Client/connection_thread.h>
 #include <KWayland/Client/event_queue.h>
 #include <KWayland/Client/registry.h>
 #include <KWayland/Client/surface.h>
+
+#include <QScopeGuard>
 
 #include <functional>
 
@@ -55,6 +59,7 @@ private Q_SLOTS:
     void testDeclaredPlace();
     void testLimitsFollowTheOutput();
     void testLimitsOnDeclaredSubsurface();
+    void testElementLimit();
     void testResourceVersion_data();
     void testResourceVersion();
     void testInertWithoutSurface();
@@ -151,10 +156,11 @@ void StereoDepthExchangeTest::init()
         .modes = {plainMode(), stereoMode()},
     }});
     QVERIFY(Test::setupWaylandConnection(Test::AdditionalWaylandInterface::StereoContentV1));
-    QCOMPARE(Test::stereoContentManager()->version(), 5u);
+    QCOMPARE(Test::stereoContentManager()->version(), 7u);
     QVERIFY(stereoOutput(true));
     options->setStereoSunkLimit(10);
     options->setStereoPoppedLimit(4);
+    options->setStereoElementLimit(1);
     workspace()->setActiveOutput(QPoint(640, 512));
     input()->pointer()->warp(QPoint(640, 512));
 }
@@ -479,6 +485,80 @@ void StereoDepthExchangeTest::testLimitsOnDeclaredSubsurface()
         return depth->limits > 0;
     }));
     QVERIFY(depth->sunk > 0 && depth->popped > 0);
+}
+
+// Each protocol group carries the element steps for the output selected by the window.
+void StereoDepthExchangeTest::testElementLimit()
+{
+    const OutputModeline stereo = stereoMode();
+    Test::setOutputConfig({
+        Test::OutputInfo{
+            .geometry = Rect(QPoint(), s_outputSize),
+            .physicalSizeInMM = QSize(531, 299),
+            .modes = {plainMode(), stereo},
+        },
+        Test::OutputInfo{
+            .geometry = Rect(QPoint(s_outputSize.width(), 0), s_outputSize),
+            .physicalSizeInMM = QSize(1440, 810),
+            .modes = {plainMode(), stereo},
+        },
+    });
+    auto *monitor = workspace()->outputs().at(0);
+    auto *television = workspace()->outputs().at(1);
+    OutputConfiguration configuration;
+    configuration.changeSet(monitor->backendOutput())->currentMode = stereo;
+    configuration.changeSet(television->backendOutput())->currentMode = stereo;
+    workspace()->applyOutputConfiguration(configuration);
+    QVERIFY(Test::waylandSync());
+    QVERIFY(monitor->hasStereoEyes());
+    QVERIFY(television->hasStereoEyes());
+
+    workspace()->setActiveOutput(QPoint(640, 512));
+    auto window = createWindow(QPointF(100, 100));
+    QVERIFY(window->window);
+    QCOMPARE(window->window->output(), monitor);
+    auto depth = follow(window->surface.get());
+    QVERIFY(waitFor(depth.get(), [&depth] { return depth->limits > 0; }));
+    QCOMPARE(depth->elementLimits, 1);
+    QCOMPARE(depth->elementBehind, 1.0);
+    QCOMPARE(depth->elementInFront, 1.0);
+    QCOMPARE(depth->order, QByteArrayLiteral("ewl"));
+
+    const auto waitForSteps = [&depth](qreal behind, qreal inFront) {
+        return waitFor(depth.get(), [&] { return depth->elementBehind == behind && depth->elementInFront == inFront; });
+    };
+    KConfigGroup settings(kwinApp()->config(), "StereoDepth");
+    KConfigGroup display = settings.group(television->backendOutput()->uuid());
+    const auto restore = qScopeGuard([&settings, &display] {
+        settings.deleteEntry("ElementLimit");
+        display.deleteEntry("PoppedLimit");
+        options->updateSettings();
+    });
+    settings.writeEntry("ElementLimit", 3.0);
+    options->updateSettings();
+    QVERIFY(waitForSteps(3.0, 3.0));
+    QCOMPARE(depth->order, QByteArrayLiteral("ewl"));
+
+    const double televisionFactor = StereoDepth::sunkFactor(television);
+    QVERIFY(televisionFactor > 1);
+    const auto wire = [](double value) {
+        return wl_fixed_to_double(wl_fixed_from_double(value));
+    };
+    window->window->move(QPointF(s_outputSize.width() + 100, 100));
+    QTRY_COMPARE(window->window->output(), television);
+    QVERIFY(waitForSteps(wire(3 * televisionFactor), wire(3 * televisionFactor)));
+    QCOMPARE(depth->order, QByteArrayLiteral("ewl"));
+
+    // Change one display direction without moving the surface or changing the global ElementLimit.
+    display.writeEntry("PoppedLimit", 8.0);
+    options->updateSettings();
+    QVERIFY(waitForSteps(wire(3 * televisionFactor), 6.0));
+    QCOMPARE(depth->order, QByteArrayLiteral("ewl"));
+
+    settings.writeEntry("ElementLimit", 0.0);
+    options->updateSettings();
+    QVERIFY(waitForSteps(0.0, 0.0));
+    QCOMPARE(depth->order, QByteArrayLiteral("ewl"));
 }
 
 void StereoDepthExchangeTest::testResourceVersion_data()

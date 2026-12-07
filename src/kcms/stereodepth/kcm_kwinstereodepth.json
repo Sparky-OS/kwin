@@ -3,11 +3,29 @@
     "KPlugin": {
         "BugReportUrl": "https://bugs.kde.org/enter_bug.cgi?product=kwin&component=kcm_kwinstereodepth",
         "Description": "How deep the desktop is on a display in a 3D mode",
+        "Description[es]": "Profundidad del escritorio en una pantalla en modo 3D",
+        "Description[de]": "Wie tief die Arbeitsfläche auf einem Anzeigegerät im 3D-Modus ist",
+        "Description[fr]": "Profondeur du bureau sur un affichage en mode 3D",
+        "Description[ja]": "3D モードのディスプレイでのデスクトップの奥行き",
+        "Description[ko]": "3D 모드 디스플레이에서 데스크톱의 깊이",
+        "Description[pl]": "Jak głęboki jest pulpit na wyświetlaczu w trybie 3D",
+        "Description[pt_BR]": "Quão profunda é a área de trabalho em um monitor no modo 3D",
+        "Description[zh_CN]": "3D 模式显示器上桌面的深度",
+        "Description[zh_TW]": "3D 模式顯示器上桌面的深度",
         "FormFactors": [
             "desktop"
         ],
         "Icon": "preferences-desktop-display",
-        "Name": "3D Depth"
+        "Name": "3D Depth",
+        "Name[es]": "Profundidad 3D",
+        "Name[de]": "3D-Tiefe",
+        "Name[fr]": "Profondeur 3D",
+        "Name[ja]": "3D の奥行き",
+        "Name[ko]": "3D 깊이",
+        "Name[pl]": "Głębia 3D",
+        "Name[pt_BR]": "Profundidade 3D",
+        "Name[zh_CN]": "3D 深度",
+        "Name[zh_TW]": "3D 深度"
     },
     "X-KDE-Keywords": "3d,stereo,stereoscopic,depth,pop,sunk,parallax",
     "X-KDE-OnlyShowOnQtPlatforms": [

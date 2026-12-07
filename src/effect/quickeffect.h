@@ -83,11 +83,17 @@ class KWIN_EXPORT QuickSceneView : public OffscreenQuickView
 
     /*!
      * \qmlattachedproperty real SceneView::stereoPopped
+     *
+     * How far in front of the screen the view may show anything, in pixels of one eye's view: the output's popped
+     * limit (the person's limit times the display's factor).
      */
     Q_PROPERTY(qreal stereoPopped READ stereoPopped NOTIFY stereoLimitsChanged)
 
     /*!
      * \qmlattachedproperty real SceneView::stereoSunk
+     *
+     * How far behind the screen the view may show anything, in pixels of one eye's view: the output's sunk limit
+     * (the person's limit times the display's factor).
      */
     Q_PROPERTY(qreal stereoSunk READ stereoSunk NOTIFY stereoLimitsChanged)
 
@@ -213,6 +219,24 @@ class KWIN_EXPORT QuickSceneEffect : public Effect
      */
     Q_PROPERTY(bool stereo READ isStereo WRITE setStereo NOTIFY stereoChanged)
 
+    /*!
+     * \qmlproperty list<Output> QuickSceneEffect::screens
+     *
+     * The outputs the effect draws on: every output until the list is set (and again after it is reset), then
+     * exactly the outputs listed, none when it is empty. The list may change while the effect runs: views are made
+     * for the outputs that join it and taken from the outputs that leave it or are removed.
+     */
+    Q_PROPERTY(QList<KWin::LogicalOutput *> screens READ screens WRITE setScreens RESET resetScreens NOTIFY screensChanged)
+
+    /*!
+     * \qmlproperty bool QuickSceneEffect::exclusive
+     *
+     * Whether the running effect takes the keyboard and the pointer and is the active full-screen effect, the
+     * default. An effect that only draws on its screens and leaves every input to the desktop (a tracked 3D scene
+     * on one output while the others show the desktop) sets it to false before it starts.
+     */
+    Q_PROPERTY(bool exclusive READ isExclusive WRITE setExclusive NOTIFY exclusiveChanged)
+
 public:
     /*!
      * Constructs a QtQuick scene effect with the given \a parent.
@@ -232,6 +256,13 @@ public:
 
     bool isStereo() const;
     void setStereo(bool stereo);
+
+    QList<LogicalOutput *> screens() const;
+    void setScreens(const QList<LogicalOutput *> &screens);
+    void resetScreens();
+
+    bool isExclusive() const;
+    void setExclusive(bool exclusive);
 
     /*!
      * Returns the active view. The active view is usually a view that the user interacted with
@@ -366,6 +397,8 @@ Q_SIGNALS:
     void activeViewChanged(KWin::QuickSceneView *view);
     void delegateChanged();
     void stereoChanged();
+    void screensChanged();
+    void exclusiveChanged();
     void activated();
     void deactivated();
 
@@ -384,6 +417,9 @@ private:
 
     void addScreen(LogicalOutput *screen);
     void removeScreen(LogicalOutput *screen);
+    bool drawsOn(LogicalOutput *screen) const;
+    QList<LogicalOutput *> screensDrawnOn() const;
+    void updateScreens();
     void startInternal();
     void stopInternal();
     void clearCachedViews();

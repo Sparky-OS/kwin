@@ -102,6 +102,38 @@ KCM.SimpleKCM {
             text: i18n("Menus, dialogs and tooltips of the active window come forward by up to this much. More pop-out: things near the screen's edges and long reading get harder.")
         }
 
+        QQC2.TextField {
+            id: elementLimitField
+            objectName: "elementLimitField"
+            Kirigami.FormData.label: i18nc("@label:textbox", "Element limit:")
+            inputMethodHints: Qt.ImhFormattedNumbersOnly
+            validator: DoubleValidator {
+                bottom: 0
+                notation: DoubleValidator.StandardNotation
+            }
+            Binding on text {
+                when: !elementLimitField.activeFocus
+                value: Number(kcm.settings.elementLimit).toLocaleString(Qt.locale(), "g", 12)
+                restoreMode: Binding.RestoreNone
+            }
+            onTextEdited: {
+                if (acceptableInput) {
+                    kcm.settings.elementLimit = Number.fromLocaleString(Qt.locale(), text)
+                }
+            }
+            KCM.SettingStateBinding {
+                configObject: kcm.settings
+                settingName: "ElementLimit"
+            }
+        }
+        QQC2.Label {
+            Layout.fillWidth: true
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 30
+            wrapMode: Text.Wrap
+            font: Kirigami.Theme.smallFont
+            text: i18n("Sets how far parts inside a window move in depth, for example a page over its desk or a button over its panel. Zero keeps them flat.")
+        }
+
         RowLayout {
             Kirigami.FormData.label: i18nc("@label:slider", "Popup border:")
             QQC2.Slider {
