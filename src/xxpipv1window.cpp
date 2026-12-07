@@ -167,7 +167,8 @@ void XXPipV1Window::handleRoleCommit()
         }
     }
 
-    if (!m_configureTimer->isActive() && m_configureEvents.isEmpty()) {
+    // Only a configure about to be sent that asks for a size holds the committed geometry back.
+    if (!(m_configureTimer->isActive() && m_configureRequestsSize) && m_configureEvents.isEmpty()) {
         setMoveResizeGeometry(frameGeometry);
     }
 

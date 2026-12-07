@@ -92,6 +92,7 @@ protected:
 
     XdgSurfaceInterface *m_shellSurface;
     QTimer *m_configureTimer;
+    bool m_configureRequestsSize = false;
     QQueue<XdgSurfaceConfigure *> m_configureEvents;
     std::unique_ptr<XdgSurfaceConfigure> m_lastAcknowledgedConfigure;
     std::optional<quint32> m_lastAcknowledgedConfigureSerial;

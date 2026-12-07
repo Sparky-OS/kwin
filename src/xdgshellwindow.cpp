@@ -92,6 +92,7 @@ void XdgSurfaceWindow::scheduleConfigure()
 void XdgSurfaceWindow::sendConfigure()
 {
     m_configureEvents.append(sendRoleConfigure());
+    m_configureRequestsSize = false;
 }
 
 void XdgSurfaceWindow::handleConfigureAcknowledged(quint32 serial)
@@ -150,6 +151,7 @@ void XdgSurfaceWindow::moveResizeInternal(const RectF &rect, MoveResizeMode mode
             const RectF snappedRect = RectF(rect.topLeft(), nextClientSizeToFrameSize(snapToPixels(roundedClientSize, nextTargetScale())));
             updateGeometry(m_configureGravity.apply(snappedRect, rect));
         } else {
+            m_configureRequestsSize = true;
             scheduleConfigure();
         }
     } else {
@@ -222,6 +224,11 @@ void XdgSurfaceWindow::installPlasmaShellSurface(PlasmaShellSurfaceInterface *sh
                 position = StereoDepth::keepPopupInside(RectF(position, size()), area, output).topLeft();
             }
             place(position);
+
+            // Reset the gravities so the top-left corner stays locked when the window size changes.
+            // Both of XdgToplevelWindow's preferred gravities are bottom-right for a surface with a set position.
+            m_configureGravity = Gravity::BottomRight;
+            m_spontaneousGravity = Gravity::BottomRight;
         }
     };
     auto showUnderCursor = [this] {
@@ -775,7 +782,10 @@ void XdgToplevelWindow::handleRoleCommit()
         }
     }
 
-    if (!m_configureTimer->isActive() && m_configureEvents.isEmpty()) {
+    // Only a configure about to be sent that asks for a size holds the committed geometry back. A configure
+    // that only changes states (a window activated again after its popup closed, say) asks for none: the
+    // client's own size stays the size, or the configure would send it back to the old one.
+    if (!(m_configureTimer->isActive() && m_configureRequestsSize) && m_configureEvents.isEmpty()) {
         setMoveResizeGeometry(frameGeometry);
     }
 
