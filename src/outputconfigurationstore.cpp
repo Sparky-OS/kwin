@@ -15,7 +15,9 @@
 #include "input_event.h"
 #include "kscreenintegration.h"
 #include "outputconfiglogging.h"
+#include "utils/displayprofilerecords.h"
 #include "utils/orientationsensor.h"
+#include "utils/stereoreplicaproblems.h"
 #include "workspace.h"
 
 #include <QDir>
@@ -424,8 +426,47 @@ std::optional<size_t> OutputConfigurationStore::findOutputIndex(BackendOutput *o
     }
 }
 
+// The second step of an output's first colour profile, for a screen that declares no colours of its own: the profile
+// the edition saved for that screen, a record of the hardware layer (utils/displayprofilerecords.h). With no record the
+// changeset keeps KDE's own default, sRGB. A saved file that cannot be used, and a profile that needs the person to get
+// it, are told through the problems engine; the screen keeps working on sRGB meanwhile.
+static void applySavedDisplayProfile(BackendOutput *output, OutputChangeSet &changeset)
+{
+    const auto record = findDisplayProfileRecord(output);
+    if (!record) {
+        return;
+    }
+    qCDebug(KWIN_OUTPUT_CONFIG) << "Display profile record" << record->recordFile << record->id << "matches" << output->name();
+    if (!record->iccPath || !QFile::exists(*record->iccPath)) {
+        if (!record->offerCommand.isEmpty()) {
+            setColourProfileOffer(output, record->offerCommand);
+        } else {
+            setColourProfileFailure(output, record->iccPath.value_or(QString()), ColourProfileFailure::Missing);
+        }
+        return;
+    }
+    auto profile = IccProfile::load(*record->iccPath);
+    if (!profile) {
+        qCWarning(KWIN_OUTPUT_CONFIG) << "The colour profile" << *record->iccPath << "saved for" << output->name() << "could not be read:" << profile.error();
+        setColourProfileFailure(output, *record->iccPath, ColourProfileFailure::Unreadable);
+        return;
+    }
+    changeset.colorProfileSource = BackendOutput::ColorProfileSource::ICC;
+    changeset.iccProfilePath = *record->iccPath;
+    changeset.iccProfile = std::shared_ptr<IccProfile>(std::move(*profile));
+    setColourProfileFailure(output, *record->iccPath, std::nullopt);
+    setColourProfileOffer(output, {});
+}
+
 void OutputConfigurationStore::storeConfig(const QList<BackendOutput *> &allOutputs, bool isLidClosed)
 {
+    // a colour profile the person now has (through an offer's command or by their own hand) ends the notices about it
+    for (BackendOutput *output : allOutputs) {
+        if (output->colorProfileSource() == BackendOutput::ColorProfileSource::ICC && output->iccProfile()) {
+            setColourProfileOffer(output, {});
+            setColourProfileFailure(output, QString(), std::nullopt);
+        }
+    }
     QList<BackendOutput *> relevantOutputs;
     std::copy_if(allOutputs.begin(), allOutputs.end(), std::back_inserter(relevantOutputs), [](BackendOutput *output) {
         return !output->isNonDesktop() && !output->isPlaceholder();
@@ -885,6 +926,8 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
         // source the person or an earlier generation saved is kept.
         if (!existingData.colorProfileSource && (output->capabilities() & BackendOutput::Capability::BuiltInColorProfile) && output->edid().hasDeclaredColorimetry()) {
             changeset->colorProfileSource = BackendOutput::ColorProfileSource::EDID;
+        } else if (!existingData.colorProfileSource) {
+            applySavedDisplayProfile(output, *changeset);
         }
         if (setupState) {
             priority = std::max(setupState->priority + 1, priority);

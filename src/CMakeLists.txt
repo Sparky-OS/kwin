@@ -43,6 +43,7 @@ target_sources(kwin PRIVATE
     client_machine.cpp
     compositor.cpp
     utils/stereoreplicaproblems.cpp
+    utils/displayprofilerecords.cpp
     core/backendoutput.cpp
     core/colorlut3d.cpp
     core/colorpipeline.cpp
