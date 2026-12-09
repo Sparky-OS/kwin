@@ -107,6 +107,11 @@ target_link_libraries(testMockDrmGlasses LibDrmTest Qt::Test)
 add_test(NAME kwin-testMockDrmGlasses COMMAND testMockDrmGlasses)
 ecm_mark_as_test(testMockDrmGlasses)
 
+add_executable(testMockDrmColourProfile mockColourProfileTest.cpp)
+target_link_libraries(testMockDrmColourProfile LibDrmTest Qt::Test)
+add_test(NAME kwin-testMockDrmColourProfile COMMAND testMockDrmColourProfile)
+ecm_mark_as_test(testMockDrmColourProfile)
+
 add_executable(testMockDrmEyeOrder mockEyeOrderTest.cpp)
 target_link_libraries(testMockDrmEyeOrder LibDrmTest Qt::Test)
 add_test(NAME kwin-testMockDrmEyeOrder COMMAND testMockDrmEyeOrder)
