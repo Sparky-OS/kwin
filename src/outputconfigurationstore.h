@@ -111,6 +111,8 @@ private:
         // Row 1034: a split-eye panel's automatic mode and the size its picture is sent at (empty: automatic)
         std::optional<bool> automaticMode;
         std::optional<QSize> transmissionSize;
+        // row 687: the output's colour intensity, 1 when never set
+        std::optional<double> colorIntensity;
     };
     struct SetupState
     {

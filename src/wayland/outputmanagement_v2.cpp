@@ -27,7 +27,7 @@
 namespace KWin
 {
 
-static const quint32 s_version = 30;
+static const quint32 s_version = 31;
 
 class OutputManagementV2InterfacePrivate : public QtWaylandServer::kde_output_management_v2
 {
@@ -96,6 +96,7 @@ protected:
     void kde_output_configuration_v2_set_stereo_glasses(Resource *resource, wl_resource *outputdevice, uint32_t enabled) override;
     void kde_output_configuration_v2_set_transmission_size(Resource *resource, wl_resource *outputdevice, uint32_t width, uint32_t height) override;
     void kde_output_configuration_v2_set_automatic_mode(Resource *resource, wl_resource *outputdevice, uint32_t enabled) override;
+    void kde_output_configuration_v2_set_color_intensity(Resource *resource, wl_resource *outputdevice, uint32_t intensity) override;
     void kde_output_configuration_v2_set_stereo_pair(Resource *resource, wl_resource *outputdevice, wl_resource *partner, uint32_t mode, uint32_t role, uint32_t reflection) override;
     void kde_output_configuration_v2_set_abm_level(Resource *resource, ::wl_resource *outputdevice, uint32_t level) override;
 
@@ -713,6 +714,30 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_set_automatic_m
         automaticModeSet.remove(handle);
     }
     config.changeSet(handle)->automaticMode = bool(enabled);
+}
+
+// row 687: 0 grey, 10000 the colours as they are, 20000 twice their chroma; a stereo pair's partner follows in
+// Workspace::applyOutputConfiguration
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_color_intensity(Resource *resource, wl_resource *outputdevice, uint32_t intensity)
+{
+    if (invalid) {
+        return;
+    }
+    auto output = OutputDeviceV2Interface::get(outputdevice);
+    if (!output) {
+        invalid = true;
+        return;
+    }
+    BackendOutput *handle = output->handle();
+    if (intensity > 20'000) {
+        failureReason = QStringLiteral("Invalid colour intensity %1 (0 to 20000)").arg(intensity);
+        return;
+    }
+    if (!handle->capabilities().testFlag(BackendOutput::Capability::ColorIntensity)) {
+        failureReason = QStringLiteral("%1 cannot change how intense its colours are").arg(handle->name());
+        return;
+    }
+    config.changeSet(handle)->colorIntensity = intensity / 10'000.0;
 }
 
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_stereo_glasses(Resource *resource, wl_resource *outputdevice, uint32_t enabled)

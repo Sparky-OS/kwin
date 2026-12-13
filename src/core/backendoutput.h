@@ -92,6 +92,8 @@ public:
         StereoGlasses = 1 << 24,
         TransmissionSize = 1 << 25,
         AutomaticMode = 1 << 26,
+        // row 687: KWin applies the output's colour intensity (its OpenGL output pass)
+        ColorIntensity = 1 << 27,
     };
     Q_DECLARE_FLAGS(Capabilities, Capability)
 
@@ -436,6 +438,11 @@ public:
     std::shared_ptr<OutputMode> automaticVirtualMode(QList<std::shared_ptr<OutputMode>> &modes, const QList<BackendOutput *> &outputs, const QString &replicationSource,
                                                      const HeadsetView &view) const;
     uint32_t abmLevel() const;
+    /**
+     * How intense the colours of everything shown on this output are: 1 is the picture as it is, 0 grey, above 1
+     * more intense. Applied once at the output, after the scene, in each eye alike; greys, hue and lightness are kept.
+     */
+    double colorIntensity() const;
 
 Q_SIGNALS:
     /**
@@ -519,6 +526,7 @@ Q_SIGNALS:
     void transmissionSentChanged();
     void automaticModeChanged();
     void abmLevelChanged();
+    void colorIntensityChanged();
 
 protected:
     bool m_replicatesEyes = false;
@@ -627,6 +635,8 @@ protected:
         HeadsetView headsetView;
         QSize transmissionSize;
         bool automaticMode = false;
+        // row 687: a float, in the tail padding after automaticMode, so State keeps its size
+        float colorIntensity = 1.0f;
     };
 
     void setInformation(const Information &information);

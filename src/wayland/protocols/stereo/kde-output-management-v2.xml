@@ -11,7 +11,7 @@
     SPDX-License-Identifier: MIT-CMU
     ]]></copyright>
 
-<interface name="kde_output_management_v2" version="30">
+<interface name="kde_output_management_v2" version="31">
   <description summary="configuration of server outputs through clients">
     This interface enables clients to set properties of output devices for screen
     configuration purposes via the server. To this end output devices are referenced
@@ -74,7 +74,7 @@
 
 </interface>
 
-<interface name="kde_output_configuration_v2" version="30">
+<interface name="kde_output_configuration_v2" version="31">
   <description summary="configure single output devices">
     outputconfiguration is a client-specific resource that can be used to ask
     the server to apply changes to available output devices.
@@ -594,6 +594,18 @@
     </description>
     <arg name="outputdevice" type="object" interface="kde_output_device_v2"/>
     <arg name="enabled" type="uint"/>
+  </request>
+
+  <request name="set_color_intensity" since="31">
+    <description summary="how intense the output's colours are">
+      The value has the same meaning as the output device's color_intensity
+      event, from 0 to 20000; 10000 shows the colours as they are. For an
+      output of a stereo pair the value is set on both outputs of the pair.
+      A value above 20000, or an output without the color_intensity
+      capability, fails the configuration.
+    </description>
+    <arg name="outputdevice" type="object" interface="kde_output_device_v2"/>
+    <arg name="intensity" type="uint" summary="0 grey, 10000 as they are, 20000 twice the chroma"/>
   </request>
 </interface>
 

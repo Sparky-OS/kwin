@@ -164,6 +164,7 @@ void main(void)
 
 #if TRAIT_TRANSFORM_COLORSPACE
     result = encodingToNits(result, sourceNamedTransferFunction, sourceTransferFunctionParams.x, sourceTransferFunctionParams.y);
+    result = applyOutputIntensity(result);
     result.rgb = (colorimetryTransform * vec4(result.rgb, 1.0)).rgb;
 #endif
 

@@ -86,6 +86,11 @@ public:
 
     std::optional<Colorimetry> defaultColorimetry() const;
     std::optional<Colorimetry> nativeColorimetry() const;
+    /**
+     * @returns whether the base block's own chromaticity coordinates are real colours (Colorimetry::isReal), the
+     * screen's declared colours; false when nativeColorimetry() only holds the default colorimetry in their place
+     */
+    bool hasDeclaredColorimetry() const;
 
     double desiredMinLuminance() const;
     std::optional<double> desiredMaxFrameAverageLuminance() const;
@@ -144,6 +149,8 @@ private:
     QList<std::pair<QSize, uint32_t>> m_ycbcr420OnlyModes;
     QByteArray m_raw;
     bool m_isValid = false;
+    // last, in the padding after m_isValid: the class keeps its size and its members their offsets
+    bool m_declaredColorimetry = false;
 };
 
 } // namespace KWin

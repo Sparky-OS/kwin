@@ -12,6 +12,7 @@
 #include "drm_crtc.h"
 #include "drm_gpu.h"
 #include "drm_pipeline.h"
+#include "drm_qpainter_backend.h"
 #include "drm_stereo_pair.h"
 
 #include "core/brightnessdevice.h"
@@ -113,9 +114,11 @@ bool DrmOutput::shouldDisableNonPrimaryPlanes() const
     // The kernel rejects async commits that change anything but the primary plane FB_ID
     // This disables the hardware cursor, so it doesn't interfere with that
     // In 3D every plane would reach only one eye, so only the primary plane is used and
-    // the cursor is drawn into the desktop, which goes to both
+    // the cursor is drawn into the desktop, which goes to both.
+    // A colour intensity is applied when the shadow buffer is copied to the scanout buffer, so
+    // the cursor and every other plane go through it too (row 687)
     return m_desiredPresentationMode == PresentationMode::Async || m_desiredPresentationMode == PresentationMode::AdaptiveAsync
-        || activeStereoLayout() != StereoLayout::None || replicatesEyes();
+        || activeStereoLayout() != StereoLayout::None || replicatesEyes() || colorIntensity() != 1.0;
 }
 
 std::optional<StereoDepthCoding> DrmOutput::stereoDepthCoding(const State &state) const
@@ -225,6 +228,15 @@ DrmPlane::Transformations outputToPlaneTransform(OutputTransform transform)
     }
 }
 
+void DrmOutput::updateCapabilities()
+{
+    Information next = m_information;
+    next.capabilities = computeCapabilities();
+    if (next.capabilities != m_information.capabilities) {
+        setInformation(next);
+    }
+}
+
 void DrmOutput::updateConnectorProperties()
 {
     updateInformation();
@@ -282,6 +294,11 @@ BackendOutput::Capabilities DrmOutput::computeCapabilities() const
     Capabilities capabilities = Capability::Ized3dOptions | Capability::StereoSwapEyes | Capability::VirtualStereo | Capability::StereoGlasses | Capability::Dpms | Capability::IccProfile | Capability::CustomModes | Capability::HdrIccProfile;
     if (m_connector->overscan.isValid() || m_connector->underscan.isValid()) {
         capabilities |= Capability::Overscan;
+    }
+    // row 687: the colour intensity is drawn in the OpenGL pass from the shadow buffer to the scanout buffer; the
+    // software (QPainter) renderer has no such pass, so an output drawn by it does not offer it
+    if (!dynamic_cast<DrmQPainterBackend *>(m_gpu->platform()->renderBackend())) {
+        capabilities |= Capability::ColorIntensity;
     }
     if (m_connector->vrrCapable.isValid() && m_connector->vrrCapable.value()) {
         capabilities |= Capability::Vrr;
@@ -654,6 +671,7 @@ bool DrmOutput::queueChanges(const std::shared_ptr<OutputChangeSet> &props)
     m_nextState->maxAverageBrightnessOverride = props->maxAverageBrightnessOverride.value_or(m_state.maxAverageBrightnessOverride);
     m_nextState->minBrightnessOverride = props->minBrightnessOverride.value_or(m_state.minBrightnessOverride);
     m_nextState->sdrGamutWideness = props->sdrGamutWideness.value_or(m_state.sdrGamutWideness);
+    m_nextState->colorIntensity = props->colorIntensity.value_or(m_state.colorIntensity);
     m_nextState->iccProfilePath = props->iccProfilePath.value_or(m_state.iccProfilePath);
     m_nextState->iccProfile = props->iccProfile.value_or(m_state.iccProfile);
     m_nextState->hdrIccProfilePath = props->hdrIccProfilePath.value_or(m_state.hdrIccProfilePath);
@@ -904,7 +922,10 @@ void DrmOutput::tryKmsColorOffloading(State &next)
     const auto &iccProfile = hdr ? next.hdrIccProfile : next.iccProfile;
     const ColorProfileSource profileSource = hdr ? next.hdrColorProfileSource : next.colorProfileSource;
     const bool usesICC = profileSource == ColorProfileSource::ICC && iccProfile;
-    if (next.colorPowerTradeoff == ColorPowerTradeoff::PreferAccuracy) {
+    // row 687: the colour intensity is a chroma scale in Oklab, not a matrix: no CRTC pipeline
+    // takes it, so the shadow buffer does it
+    const bool intensity = next.colorIntensity != 1.0f;
+    if (next.colorPowerTradeoff == ColorPowerTradeoff::PreferAccuracy || intensity) {
         next.layerBlendingColor = encoding;
         m_pipeline->setCrtcColorPipeline(ColorPipeline{});
         m_pipeline->applyPendingChanges();
@@ -917,7 +938,7 @@ void DrmOutput::tryKmsColorOffloading(State &next)
                        || std::holds_alternative<InverseColorTransferFunction>(op.operation)
                        || std::holds_alternative<ColorClamp>(op.operation);
                });
-        m_needsShadowBuffer = usesICC
+        m_needsShadowBuffer = usesICC || intensity
             || next.colorDescription->transferFunction().type != blendingSpace
             || (!colorPipeline.isIdentity() && !onlyClamps);
         return;
@@ -975,6 +996,7 @@ void DrmOutput::maybeScheduleRepaints(const State &next)
 {
     // TODO move the output layers to BackendOutput, and have it take care of this when updating State
     if (next.blendingColor != m_state.blendingColor || next.layerBlendingColor != m_state.layerBlendingColor
+        || next.colorIntensity != m_state.colorIntensity
         || next.stereoSwapEyes != m_state.stereoSwapEyes
         || next.ized3dMode != m_state.ized3dMode || next.ized3dTransfer != m_state.ized3dTransfer
         || next.stereoDepthSource != m_state.stereoDepthSource || next.stereoViewingDistance != m_state.stereoViewingDistance) {

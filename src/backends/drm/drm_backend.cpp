@@ -439,6 +439,12 @@ OutputConfigurationError DrmBackend::applyOutputChanges(const OutputConfiguratio
 void DrmBackend::setRenderBackend(DrmRenderBackend *backend)
 {
     m_renderBackend = backend;
+    // the outputs that exist already say what this renderer draws (row 687: the colour intensity)
+    for (DrmAbstractOutput *output : std::as_const(m_outputs)) {
+        if (auto drmOutput = qobject_cast<DrmOutput *>(output)) {
+            drmOutput->updateCapabilities();
+        }
+    }
 }
 
 DrmRenderBackend *DrmBackend::renderBackend() const

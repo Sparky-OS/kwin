@@ -169,6 +169,9 @@ static uint32_t kwinCapabilitiesToOutputDeviceCapabilities(BackendOutput::Capabi
     if (caps & BackendOutput::Capability::AutomaticMode) {
         ret |= QtWaylandServer::kde_output_device_v2::capability_automatic_mode;
     }
+    if (caps & BackendOutput::Capability::ColorIntensity) {
+        ret |= QtWaylandServer::kde_output_device_v2::capability_color_intensity;
+    }
     if (caps & BackendOutput::Capability::VirtualStereo) {
         ret |= QtWaylandServer::kde_output_device_v2::capability_virtual_stereo;
     }
@@ -249,6 +252,7 @@ public:
     void sendStereoGlasses(Resource *resource);
     void sendTransmissionSize(Resource *resource);
     void sendAutomaticMode(Resource *resource);
+    void sendColorIntensity(Resource *resource);
     void sendAbmLevel(Resource *resource);
 
     OutputDeviceV2Interface *q;
@@ -449,6 +453,7 @@ OutputDeviceV2Interface::OutputDeviceV2Interface(BackendOutput *handle)
     connect(handle, &BackendOutput::transmissionSizeChanged, this, &OutputDeviceV2Interface::updateTransmissionSize);
     connect(handle, &BackendOutput::transmissionSentChanged, this, &OutputDeviceV2Interface::updateTransmissionSize);
     connect(handle, &BackendOutput::automaticModeChanged, this, &OutputDeviceV2Interface::updateAutomaticMode);
+    connect(handle, &BackendOutput::colorIntensityChanged, this, &OutputDeviceV2Interface::updateColorIntensity);
     connect(handle, &BackendOutput::abmLevelChanged, this, &OutputDeviceV2Interface::updateAbmLevel);
 
     // Delay the done event to batch property updates.
@@ -555,6 +560,7 @@ void OutputDeviceV2InterfacePrivate::kde_output_device_v2_bind_resource(Resource
     sendStereoGlasses(resource);
     sendTransmissionSize(resource);
     sendAutomaticMode(resource);
+    sendColorIntensity(resource);
     if (!m_uuid.isEmpty()) {
         sendDone(resource);
     }
@@ -1440,6 +1446,24 @@ void OutputDeviceV2Interface::updateAutomaticMode()
     const auto resources = d->resourceMap();
     for (const auto &resource : resources) {
         d->sendAutomaticMode(resource);
+    }
+    scheduleDone();
+}
+
+// row 687: 10000 the colours as they are; the stored value is a float, so it is sent rounded
+void OutputDeviceV2InterfacePrivate::sendColorIntensity(Resource *resource)
+{
+    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_COLOR_INTENSITY_SINCE_VERSION
+        && m_handle->capabilities().testFlag(BackendOutput::Capability::ColorIntensity)) {
+        send_color_intensity(resource->handle, uint32_t(std::clamp<long>(std::lround(m_handle->colorIntensity() * 10'000), 0, 20'000)));
+    }
+}
+
+void OutputDeviceV2Interface::updateColorIntensity()
+{
+    const auto resources = d->resourceMap();
+    for (const auto &resource : resources) {
+        d->sendColorIntensity(resource);
     }
     scheduleDone();
 }

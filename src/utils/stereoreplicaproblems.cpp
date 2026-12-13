@@ -6,9 +6,13 @@
 
 #include "core/backendoutput.h"
 #include "utils/common.h"
+#include "utils/edid.h"
 
 #include <QCryptographicHash>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLibrary>
 #include <QProcess>
 
@@ -155,4 +159,77 @@ void setXwaylandStoppedNotice(const QString &time, const QStringList &programs)
     }
 }
 
+// The colour profile notices are kept and cleared through the engine's library only: they are reported while KWin makes
+// its first output configuration, at its start, where starting a process is avoided (see setXwaylandStoppedNotice).
+static void keepOrClearColourProfileNotice(BackendOutput *output, const QString &prefix, const char *message, const QList<QByteArray> &arguments, const QByteArray &details)
+{
+    static QHash<QString, QByteArray> reported;
+    if (!output) {
+        return;
+    }
+    const QByteArray hash = output->edid().hash().toUtf8();
+    const QString identity = hash.isEmpty() ? output->name() : QString::fromUtf8(hash);
+    const QString key = prefix + QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex());
+    QByteArray state = message ? QByteArray(message) : QByteArray();
+    for (const QByteArray &argument : arguments) {
+        state += '\n' + argument;
+    }
+    state += '\n' + details;
+    const auto existing = reported.constFind(key);
+    if (existing != reported.cend() && *existing == state) {
+        return;
+    }
+    static QLibrary library(QString::fromUtf8(KWIN_SPARKY_STEREO_PROBLEMS_LIBRARY));
+    library.setLoadHints(QLibrary::PreventUnloadHint);
+    using Keep = int (*)(int, const char *, const char *, const char *, const char *const *, int, const char *);
+    using Clear = int (*)(int, const char *, const char *);
+    const auto keep = library.fileName().isEmpty() ? nullptr : reinterpret_cast<Keep>(library.resolve("ssp_keep"));
+    const auto clear = library.fileName().isEmpty() ? nullptr : reinterpret_cast<Clear>(library.resolve("ssp_clear"));
+    const QByteArray id = key.toUtf8();
+    int result = -1;
+    if (message && keep) {
+        QList<const char *> args;
+        for (const QByteArray &argument : arguments) {
+            args.append(argument.constData());
+        }
+        result = keep(2, "kwin-wayland", id.constData(), message, args.constData(), args.size(), details.isEmpty() ? nullptr : details.constData());
+    } else if (!message && clear) {
+        result = clear(2, "kwin-wayland", id.constData());
+    }
+    if (result != 0) {
+        qCWarning(KWIN_CORE) << "Could not" << (message ? "tell the person" : "clear the told") << prefix << "for" << output->name() << result;
+        return;
+    }
+    reported.insert(key, state);
+}
+
+void setColourProfileOffer(BackendOutput *output, const QStringList &command)
+{
+    if (command.isEmpty()) {
+        keepOrClearColourProfileNotice(output, QStringLiteral("colour-profile-offer-"), nullptr, {}, {});
+        return;
+    }
+    const QByteArray name = (output && !output->model().isEmpty() ? output->model() : output ? output->name() : QString()).toUtf8();
+    const QJsonObject action{
+        {QStringLiteral("id"), QStringLiteral("get-profile")},
+        {QStringLiteral("label"), QJsonArray{QStringLiteral("LOCAL12")}},
+        {QStringLiteral("command"), QJsonArray::fromStringList(command)},
+    };
+    const QJsonObject details{
+        {QStringLiteral("severity"), QStringLiteral("notice")},
+        {QStringLiteral("actions"), QJsonArray{action}},
+    };
+    keepOrClearColourProfileNotice(output, QStringLiteral("colour-profile-offer-"), "LOCAL11", {name}, QJsonDocument(details).toJson(QJsonDocument::Compact));
+}
+
+void setColourProfileFailure(BackendOutput *output, const QString &path, std::optional<ColourProfileFailure> failure)
+{
+    if (!failure) {
+        keepOrClearColourProfileNotice(output, QStringLiteral("colour-profile-failure-"), nullptr, {}, {});
+        return;
+    }
+    const QByteArray name = (output && !output->model().isEmpty() ? output->model() : output ? output->name() : QString()).toUtf8();
+    const QByteArray reason = *failure == ColourProfileFailure::Missing ? QByteArrayLiteral("@LOCAL15") : QByteArrayLiteral("@LOCAL16");
+    keepOrClearColourProfileNotice(output, QStringLiteral("colour-profile-failure-"), "LOCAL14", {name, path.toUtf8(), reason}, {});
+}
 }

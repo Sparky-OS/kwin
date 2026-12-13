@@ -381,6 +381,11 @@ target_link_libraries(testStereoPattern Qt::Test kwin)
 add_test(NAME kwin-testStereoPattern COMMAND testStereoPattern)
 ecm_mark_as_test(testStereoPattern)
 
+add_executable(testOutputIntensity test_output_intensity.cpp)
+target_link_libraries(testOutputIntensity Qt::Test kwin)
+add_test(NAME kwin-testOutputIntensity COMMAND testOutputIntensity)
+ecm_mark_as_test(testOutputIntensity)
+
 add_executable(testStereoDepthCoding test_stereo_depth_coding.cpp)
 target_link_libraries(testStereoDepthCoding Qt::Test kwin)
 add_test(NAME kwin-testStereoDepthCoding COMMAND testStereoDepthCoding)

@@ -256,6 +256,7 @@ Edid::Edid(QByteArrayView data)
         }
     }
     m_nativeColorimetry.reset();
+    m_declaredColorimetry = false;
     if (const auto chromaticity = di_edid_get_chromaticity_coords(edid)) {
         const xy red{chromaticity->red_x, chromaticity->red_y};
         const xy green{chromaticity->green_x, chromaticity->green_y};
@@ -268,6 +269,7 @@ Edid::Edid(QByteArrayView data)
                 blue,
                 white,
             };
+            m_declaredColorimetry = true;
         } else {
             qCWarning(KWIN_CORE) << "EDID colorimetry" << red << green << blue << white << "is invalid";
         }
@@ -466,6 +468,11 @@ std::optional<Colorimetry> Edid::defaultColorimetry() const
 std::optional<Colorimetry> Edid::nativeColorimetry() const
 {
     return m_nativeColorimetry;
+}
+
+bool Edid::hasDeclaredColorimetry() const
+{
+    return m_declaredColorimetry;
 }
 
 double Edid::desiredMinLuminance() const

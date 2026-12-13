@@ -233,8 +233,10 @@ if(EXISTS ${PLASMA_WAYLAND_PROTOCOLS_DIR}/kde-stereo-content-v1.xml)
     file(READ ${PLASMA_WAYLAND_PROTOCOLS_DIR}/kde-stereo-content-v1.xml _kwin_stereo_content_xml)
 endif()
 # kde_stereo_depth_v1 came with version 3 of kde-stereo-content-v1; stereo_glasses with version 29 of kde-output-device-v2,
-# stereo_sequential_displayport with version 30; transmission_size and automatic_mode with version 32 (row 1034)
+# stereo_sequential_displayport with version 30; transmission_size and automatic_mode with version 32 (row 1034); color_intensity
+# with version 33 (row 687)
 if(NOT _kwin_output_device_xml MATCHES "stereo_l_depth_graphics" OR NOT _kwin_output_device_xml MATCHES "stereo_glasses" OR NOT _kwin_output_device_xml MATCHES "transmission_size"
+   OR NOT _kwin_output_device_xml MATCHES "color_intensity"
    OR NOT _kwin_output_device_xml MATCHES "name=\"interlaced\" value=\"0x2000000\"" OR NOT _kwin_output_device_xml MATCHES "stereo_sequential_displayport" OR NOT _kwin_stereo_content_xml MATCHES "kde_stereo_depth_v1"
    OR NOT _kwin_stereo_content_xml MATCHES "set_view_source" OR NOT _kwin_stereo_content_xml MATCHES "name=\"in_front\" type=\"fixed\"")
     set(KWIN_STEREO_PROTOCOLS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/protocols/stereo)

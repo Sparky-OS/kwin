@@ -84,6 +84,7 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayer::doBeginFrame()
     m_surface.setStereoSwapEyes(drmOutput()->stereoSwapEyes()
                                && (!drmOutput()->isStereoPair() || drmOutput()->stereoPairMode() == StereoPairMode::Ized3d));
     m_surface.setIzed3dOptions(drmOutput()->ized3dMode(), drmOutput()->ized3dTransfer());
+    m_surface.setColorIntensity(drmOutput()->colorIntensity());
     return m_surface.startRendering(scanoutSize(),
                                     drmOutput()->transform().combine(OutputTransform::FlipY),
                                     supportedDrmFormats(),

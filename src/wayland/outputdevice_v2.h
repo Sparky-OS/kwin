@@ -117,6 +117,7 @@ private:
     void updateStereoGlasses();
     void updateTransmissionSize();
     void updateAutomaticMode();
+    void updateColorIntensity();
 
     void scheduleDone();
 

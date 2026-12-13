@@ -89,6 +89,8 @@ public:
     // Row 1034: the size a split-eye panel's picture is sent at (empty: automatic), and automatic mode
     std::optional<QSize> transmissionSize;
     std::optional<bool> automaticMode;
+    // row 687: how intense the output's colours are, 1 as they are
+    std::optional<double> colorIntensity;
 };
 
 class KWIN_EXPORT OutputConfiguration

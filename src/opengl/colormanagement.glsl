@@ -158,8 +158,73 @@ vec4 encodingToNits(vec4 color, int sourceTransferFunction, float luminanceOffse
     return color;
 }
 
+// Row 687: an output's colour intensity, set only by the output pass (outputIntensityEnabled is 0 everywhere else).
+// The colour's chroma in Oklab (Bjorn Ottosson, 2020) is scaled by outputIntensity, its lightness and hue kept; the
+// blending space's white is Oklab's neutral (outputIntensityToLms makes it equal LMS), so greys stay as they are.
+// Above 1 the largest scale that keeps the colour inside the screen's range is taken, never a clipped channel.
+uniform int outputIntensityEnabled;
+uniform float outputIntensity;
+uniform mat4 outputIntensityToLms;
+uniform mat4 outputIntensityFromLms;
+// x: min luminance, y: max luminance - min luminance of the blending space, in nits
+uniform vec2 outputIntensityRange;
+
+const mat3 lmsToOklab = mat3(
+    0.2104542553, 1.9779984951, 0.0259040371,
+    0.7936177850, -2.4285922050, 0.7827717662,
+    -0.0040720468, 0.4505937099, -0.8086757660
+);
+const mat3 oklabToLms = mat3(
+    1.0, 1.0, 1.0,
+    0.3963377774, -0.1055613458, -0.0894841775,
+    0.2158037573, -0.0638541728, -1.2914855480
+);
+
+vec3 relativeFromOklab(vec3 lab) {
+    vec3 lms = oklabToLms * lab;
+    return (outputIntensityFromLms * vec4(lms * lms * lms, 0.0)).rgb;
+}
+
+bool insideOutputRange(vec3 rgb) {
+    return all(greaterThanEqual(rgb, vec3(-0.00001))) && all(lessThanEqual(rgb, vec3(1.00001)));
+}
+
+vec4 applyOutputIntensity(vec4 color) {
+    if (outputIntensityEnabled == 0) {
+        return color;
+    }
+    float alpha = max(color.a, 0.001);
+    vec3 rel = (color.rgb / alpha - vec3(outputIntensityRange.x)) / outputIntensityRange.y;
+    vec3 lms = (outputIntensityToLms * vec4(rel, 0.0)).rgb;
+    vec3 lab = lmsToOklab * (sign(lms) * pow(abs(lms), vec3(1.0 / 3.0)));
+    // a grey, up to the rounding of the conversions before this one (an Oklab chroma of 2e-5, a hundredth of the
+    // smallest difference people see), stays exactly as it is
+    if (dot(lab.yz, lab.yz) < 4.0e-10) {
+        return color;
+    }
+    // only the change of chroma is added to the colour, so the round trip's own error never reaches it
+    vec3 base = relativeFromOklab(lab);
+    float scale = outputIntensity;
+    vec3 result = rel + relativeFromOklab(vec3(lab.x, lab.yz * scale)) - base;
+    if (scale > 1.0 && !insideOutputRange(result)) {
+        float inside = 1.0;
+        float outside = scale;
+        for (int i = 0; i < 10; i++) {
+            float mid = 0.5 * (inside + outside);
+            if (insideOutputRange(rel + relativeFromOklab(vec3(lab.x, lab.yz * mid)) - base)) {
+                inside = mid;
+            } else {
+                outside = mid;
+            }
+        }
+        result = rel + relativeFromOklab(vec3(lab.x, lab.yz * inside)) - base;
+    }
+    return vec4((result * outputIntensityRange.y + vec3(outputIntensityRange.x)) * color.a, color.a);
+}
+
 vec4 sourceEncodingToNitsInDestinationColorspace(vec4 color) {
     color = encodingToNits(color, sourceNamedTransferFunction, sourceTransferFunctionParams.x, sourceTransferFunctionParams.y);
+    color = applyOutputIntensity(color);
     color.rgb = (colorimetryTransform * vec4(color.rgb, 1.0)).rgb;
     return vec4(doTonemapping(color.rgb), color.a);
 }

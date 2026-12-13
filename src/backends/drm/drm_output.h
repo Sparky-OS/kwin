@@ -66,6 +66,11 @@ public:
 
     void setChannelFactors(const QVector3D &rgb) override;
     void updateConnectorProperties();
+    /**
+     * The capabilities again, for a change of renderer: the colour intensity is drawn by the OpenGL output
+     * pass only (row 687).
+     */
+    void updateCapabilities();
 
     /**
      * @returns whether or not the renderer should apply channel factors

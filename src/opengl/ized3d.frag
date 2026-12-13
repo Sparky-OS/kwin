@@ -1,7 +1,9 @@
 #version 140
 // SPDX-FileCopyrightText: 2002-2010 iZ3D Inc.
+// SPDX-FileCopyrightText: 2026 Daniel Campos Ramos <Capitain_Jack@yahoo.com>
 // SPDX-License-Identifier: MIT
 // Analytic panel formulas from iZ3D, preserved in effcol's wiz3D.
+#include "colormanagement.glsl"
 
 in vec2 texcoord0;
 out vec4 fragColor;
@@ -29,11 +31,22 @@ vec3 encode(vec3 value)
     return mix(1.055 * pow(value, vec3(1.0 / 2.4)) - 0.055, 12.92 * value, lessThanEqual(value, vec3(0.0031308)));
 }
 
+// the output's colour intensity (row 687), on each eye's picture alike before the panel formula; the shadow buffers hold
+// the blending space's encoding, which the source transfer function uniforms describe
+vec3 intensified(vec3 encoded)
+{
+    if (outputIntensityEnabled == 0) {
+        return encoded;
+    }
+    vec4 nits = encodingToNits(vec4(encoded, 1.0), sourceNamedTransferFunction, sourceTransferFunctionParams.x, sourceTransferFunctionParams.y);
+    return nitsToEncoding(applyOutputIntensity(nits), sourceNamedTransferFunction, sourceTransferFunctionParams.x, sourceTransferFunctionParams.y).rgb;
+}
+
 vec3 sampleEye(bool right, ivec2 pixel)
 {
     ivec2 size = textureSize(leftEye, 0);
     pixel = (pixel + size) % size;
-    return decode(right ? texelFetch(rightEye, pixel, 0).rgb : texelFetch(leftEye, pixel, 0).rgb);
+    return decode(intensified(right ? texelFetch(rightEye, pixel, 0).rgb : texelFetch(leftEye, pixel, 0).rgb));
 }
 
 void main()
@@ -54,8 +67,8 @@ void main()
         return;
     }
 
-    vec3 left = decode(texture(leftEye, texcoord0).rgb);
-    vec3 right = decode(texture(rightEye, texcoord0).rgb);
+    vec3 left = decode(intensified(texture(leftEye, texcoord0).rgb));
+    vec3 right = decode(intensified(texture(rightEye, texcoord0).rgb));
     if (formula == 2) {
         const vec3 weights = vec3(0.2989, 0.5870, 0.1140);
         left = vec3(dot(left, weights));

@@ -72,6 +72,11 @@ public:
     void setStereoSwapEyes(bool swap);
     void setIzed3dOptions(Ized3dMode mode, Ized3dTransfer transfer);
     /**
+     * The output's colour intensity (row 687), applied in the blending colour space when the shadow
+     * buffer is drawn into the scanout buffer, in each eye alike; 1 leaves the picture as it is.
+     */
+    void setColorIntensity(double intensity);
+    /**
      * With stereo content the scene is rendered once per eye: the shadow buffer from
      * startRendering() holds the left eye, this one the right eye. Call it between
      * startRendering() and endRendering(); without it the left eye is shown in both.
@@ -192,6 +197,7 @@ private:
     bool m_stereoSwapEyes = false;
     Ized3dMode m_ized3dMode = Ized3dMode::CF;
     Ized3dTransfer m_ized3dTransfer = Ized3dTransfer::Linear;
+    double m_colorIntensity = 1.0;
     const BufferTarget m_requestedBufferTarget;
 };
 

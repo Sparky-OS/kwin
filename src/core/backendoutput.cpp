@@ -551,6 +551,7 @@ void BackendOutput::applyChanges(const OutputConfiguration &config)
     next.headsetView = props->headsetView.value_or(m_state.headsetView);
     next.transmissionSize = props->transmissionSize.value_or(m_state.transmissionSize);
     next.automaticMode = props->automaticMode.value_or(m_state.automaticMode);
+    next.colorIntensity = props->colorIntensity.value_or(m_state.colorIntensity);
 
     setState(next);
 
@@ -727,6 +728,9 @@ void BackendOutput::setState(const State &state)
     }
     if (oldState.automaticMode != state.automaticMode) {
         Q_EMIT automaticModeChanged();
+    }
+    if (oldState.colorIntensity != state.colorIntensity) {
+        Q_EMIT colorIntensityChanged();
     }
     if (oldState.abmLevel != state.abmLevel) {
         Q_EMIT abmLevelChanged();
@@ -1171,6 +1175,11 @@ void BackendOutput::setTransmissionSent(const QSize &size)
 bool BackendOutput::automaticMode() const
 {
     return m_state.automaticMode;
+}
+
+double BackendOutput::colorIntensity() const
+{
+    return m_state.colorIntensity;
 }
 
 std::shared_ptr<OutputMode> BackendOutput::automaticVirtualMode(QList<std::shared_ptr<OutputMode>> &modes, const QList<BackendOutput *> &outputs, const QString &replicationSource,

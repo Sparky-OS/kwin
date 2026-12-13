@@ -25,6 +25,7 @@
 #include "opengl/gllut.h"
 #include "opengl/glrendertimequery.h"
 #include "opengl/icc_shader.h"
+#include "opengl/outputintensity.h"
 #include "qpainter/qpainterswapchain.h"
 #include "utils/envvar.h"
 
@@ -166,7 +167,10 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayerSurface::startRendering(cons
         const QSize shadowSize = isFullFrameStereo(m_stereoLayout) ? m_eyeSize : m_surface->gbmSwapchain->size();
         if (!m_surface->shadowSwapchain || m_surface->shadowSwapchain->size() != shadowSize) {
             const auto formats = m_eglBackend->eglDisplayObject()->nonExternalOnlySupportedDrmFormats();
-            const QList<FormatInfo> sortedFormats = OutputLayer::filterAndSortFormats(formats, requiredAlphaBits, tradeoff);
+            // row 687: with a colour intensity the shadow buffer is the deepest format, also when efficiency is
+            // preferred, so the intensity reads every bit the scene has
+            const auto shadowTradeoff = m_colorIntensity != 1.0 ? BackendOutput::ColorPowerTradeoff::PreferAccuracy : tradeoff;
+            const QList<FormatInfo> sortedFormats = OutputLayer::filterAndSortFormats(formats, requiredAlphaBits, shadowTradeoff);
             for (const auto format : sortedFormats) {
                 auto modifiers = formats[format.drmFormat];
                 if (format.floatingPoint && m_eglBackend->gpu()->drmDevice()->isAmdgpu() && qEnvironmentVariableIntValue("KWIN_DRM_NO_DCC_WORKAROUND") == 0) {
@@ -293,6 +297,24 @@ static GLVertexBuffer *uploadStereoGeometry(std::span<const RectF> eyes)
     return vbo;
 }
 
+void EglGbmLayerSurface::setColorIntensity(double intensity)
+{
+    if (m_colorIntensity == intensity) {
+        return;
+    }
+    const bool deepShadowChanged = (m_colorIntensity != 1.0) != (intensity != 1.0);
+    m_colorIntensity = intensity;
+    if (m_surface) {
+        m_surface->shadowDamageJournal.clear();
+        m_surface->damageJournal.clear();
+        if (deepShadowChanged && m_surface->tradeoff == BackendOutput::ColorPowerTradeoff::PreferEfficiency) {
+            // the shadow buffer's format follows the intensity (the deepest one while it is not 1)
+            m_surface->shadowSwapchain.reset();
+            m_surface->rightShadowSwapchain.reset();
+        }
+    }
+}
+
 static QMatrix4x4 duboisMatrix(StereoLayout layout, bool leftEye)
 {
     return duboisAnaglyphMatrix(layout == StereoLayout::AnaglyphModern, leftEye);
@@ -313,6 +335,7 @@ bool EglGbmLayerSurface::drawAnaglyph(const QSize &fboSize, const Region &repain
     ShaderBinder binder(m_surface->anaglyphShader.get());
     GLShader *shader = binder.shader();
     shader->setColorspaceUniforms(m_surface->blendingColor, m_surface->layerBlendingColor, RenderingIntent::AbsoluteColorimetricNoAdaptation);
+    setOutputIntensityUniforms(shader, m_surface->blendingColor, m_colorIntensity);
     // the right eye's own picture when the scene was rendered once per eye, else the one desktop
     const std::shared_ptr<GLTexture> rightEye = m_surface->currentRightShadowSlot ? m_surface->currentRightShadowSlot->texture() : nullptr;
     shader->setUniform("leftEye", m_stereoSwapEyes && rightEye ? 1 : 0);
@@ -356,6 +379,7 @@ bool EglGbmLayerSurface::drawStereoPattern(const QSize &fboSize, const Region &r
     ShaderBinder binder(m_surface->stereoPatternShader.get());
     GLShader *shader = binder.shader();
     shader->setColorspaceUniforms(m_surface->blendingColor, m_surface->layerBlendingColor, RenderingIntent::AbsoluteColorimetricNoAdaptation);
+    setOutputIntensityUniforms(shader, m_surface->blendingColor, m_colorIntensity);
     // the right eye's own picture when the scene was rendered once per eye, else the one desktop
     const std::shared_ptr<GLTexture> rightEye = m_surface->currentRightShadowSlot ? m_surface->currentRightShadowSlot->texture() : nullptr;
     shader->setUniform("leftEye", m_stereoSwapEyes && rightEye ? 1 : 0);
@@ -402,6 +426,7 @@ bool EglGbmLayerSurface::drawLineAlternative(const QSize &fboSize, const Region 
     ShaderBinder binder(m_surface->stereoPatternShader.get());
     GLShader *shader = binder.shader();
     shader->setColorspaceUniforms(m_surface->blendingColor, m_surface->layerBlendingColor, RenderingIntent::AbsoluteColorimetricNoAdaptation);
+    setOutputIntensityUniforms(shader, m_surface->blendingColor, m_colorIntensity);
     const std::shared_ptr<GLTexture> rightEye = m_surface->currentRightShadowSlot ? m_surface->currentRightShadowSlot->texture() : nullptr;
     shader->setUniform("leftEye", m_stereoSwapEyes && rightEye ? 1 : 0);
     shader->setUniform("rightEye", !m_stereoSwapEyes && rightEye ? 1 : 0);
@@ -486,6 +511,10 @@ bool EglGbmLayerSurface::drawIzed3d(const QSize &fboSize, const Region &repaint)
     }
     ShaderBinder binder(m_surface->ized3dShader.get());
     GLShader *shader = binder.shader();
+    // row 687: the colour intensity on each eye in the blending space, so the shader decodes and encodes the shadow
+    // buffers' own encoding
+    shader->setColorspaceUniforms(m_surface->blendingColor, m_surface->blendingColor, RenderingIntent::AbsoluteColorimetricNoAdaptation);
+    setOutputIntensityUniforms(shader, m_surface->blendingColor, m_colorIntensity);
     shader->setUniform("leftEye", m_stereoSwapEyes ? 1 : 0);
     shader->setUniform("rightEye", m_stereoSwapEyes ? 0 : 1);
     shader->setUniform("panel", m_stereoPairRole == StereoPairRole::Front ? 1 : 0);
@@ -639,6 +668,7 @@ bool EglGbmLayerSurface::endRendering(const Region &damagedDeviceRegion, OutputF
         } else {
             binder.shader()->setColorspaceUniforms(m_surface->blendingColor, m_surface->layerBlendingColor, RenderingIntent::AbsoluteColorimetricNoAdaptation);
         }
+        setOutputIntensityUniforms(binder.shader(), m_surface->blendingColor, m_colorIntensity);
         QMatrix4x4 mat;
         mat.scale(1, -1);
         mat.ortho(QRectF(QPointF(), fbo->size()));
@@ -717,6 +747,11 @@ bool EglGbmLayerSurface::endRendering(const Region &damagedDeviceRegion, OutputF
             m_composedEyes = std::move(eyes);
         } else {
             m_composedEyes.reset();
+        }
+        if (!m_surface->iccShader) {
+            // the scene's windows use the same shader program, without the intensity
+            ShaderBinder sharedShader(ShaderTrait::MapTexture | ShaderTrait::TransformColorspace);
+            sharedShader.shader()->setUniform("outputIntensityEnabled", 0);
         }
         EGLNativeFence fence(m_surface->context->displayObject());
         if (m_surface->currentRightShadowSlot) {

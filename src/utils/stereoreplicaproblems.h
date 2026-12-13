@@ -10,6 +10,7 @@
 #include <utility>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 
 namespace KWin
 {
@@ -31,4 +32,21 @@ KWIN_EXPORT void setTransmissionSizeProblem(BackendOutput *output, std::optional
  * until the person dismisses it; a later stop replaces it.
  */
 KWIN_EXPORT void setXwaylandStoppedNotice(const QString &time, const QStringList &programs);
+
+enum class ColourProfileFailure {
+    Missing,
+    Unreadable,
+};
+/**
+ * Tells the person, through the edition's problems engine, that a colour profile measured for @p output's screen is known
+ * and getting it needs them: the notice carries a "Get the profile" button that runs @p command in their session. An
+ * empty @p command clears the notice. Only the engine's library is called (no process is started), since this runs while
+ * KWin makes its first output configuration.
+ */
+KWIN_EXPORT void setColourProfileOffer(BackendOutput *output, const QStringList &command);
+/**
+ * Tells the person that the colour profile @p path saved for @p output's screen could not be used (@p failure), so the
+ * screen shows sRGB; std::nullopt clears it. Only the engine's library is called.
+ */
+KWIN_EXPORT void setColourProfileFailure(BackendOutput *output, const QString &path, std::optional<ColourProfileFailure> failure);
 }

@@ -10,7 +10,7 @@
     SPDX-License-Identifier: MIT-CMU
     ]]></copyright>
 
-  <interface name="kde_output_device_registry_v2" version="32">
+  <interface name="kde_output_device_registry_v2" version="33">
     <description summary="output devices">
       This interface can be used to list output devices.
 
@@ -52,7 +52,7 @@
     </event>
   </interface>
 
-  <interface name="kde_output_device_v2" version="32">
+  <interface name="kde_output_device_v2" version="33">
     <description summary="output configuration representation">
       An output device describes a display device available to the compositor.
       output_device is similar to wl_output, but focuses on output
@@ -296,6 +296,7 @@
       <entry name="stereo_glasses" value="0x400000" since="29" summary="the output can be marked as side by side 3D glasses"/>
       <entry name="transmission_size" value="0x800000" since="32" summary="the size at which the output's picture is sent over its link can be chosen"/>
       <entry name="automatic_mode" value="0x1000000" since="32" summary="the compositor can choose the output's mode itself"/>
+      <entry name="color_intensity" value="0x2000000" since="33" summary="how intense the output's colours are can be chosen"/>
     </enum>
 
     <event name="capabilities">
@@ -758,9 +759,29 @@
       </description>
       <arg name="enabled" type="uint" summary="0 the user's mode, 1 automatic"/>
     </event>
+    <event name="color_intensity" since="33">
+      <description summary="how intense the output's colours are">
+        How intense the colours of everything the output shows are, as a
+        factor on their chroma: 10000 shows them as they are, 0 shows each
+        colour as the grey of its own lightness, and a value above 10000
+        makes them more intense, up to 20000, twice the chroma. Graphics
+        drivers call this setting digital vibrance.
+
+        The compositor changes the colours once, after it has composed the
+        output's picture, and keeps their lightness and hue; greys stay as
+        they are, and a colour that would leave the range the output shows
+        is made as intense as fits. Each eye of a 3D output is changed
+        alike; samples that are not colours, such as the depth of a picture
+        and depth mode, are sent as they are. The two outputs of a stereo
+        pair have one value: a change to one is made to both.
+
+        Sent when the output has the color_intensity capability.
+      </description>
+      <arg name="intensity" type="uint" summary="0 grey, 10000 as they are, 20000 twice the chroma"/>
+    </event>
   </interface>
 
-  <interface name="kde_output_device_mode_v2" version="32">
+  <interface name="kde_output_device_mode_v2" version="33">
     <description summary="output mode">
       This object describes an output mode.
 

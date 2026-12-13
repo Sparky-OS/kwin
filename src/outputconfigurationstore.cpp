@@ -15,7 +15,9 @@
 #include "input_event.h"
 #include "kscreenintegration.h"
 #include "outputconfiglogging.h"
+#include "utils/displayprofilerecords.h"
 #include "utils/orientationsensor.h"
+#include "utils/stereoreplicaproblems.h"
 #include "workspace.h"
 
 #include <QDir>
@@ -23,6 +25,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <cmath>
 #include <limits>
 #include <ranges>
 
@@ -424,8 +427,47 @@ std::optional<size_t> OutputConfigurationStore::findOutputIndex(BackendOutput *o
     }
 }
 
+// The second step of an output's first colour profile, for a screen that declares no colours of its own: the profile
+// the edition saved for that screen, a record of the hardware layer (utils/displayprofilerecords.h). With no record the
+// changeset keeps KDE's own default, sRGB. A saved file that cannot be used, and a profile that needs the person to get
+// it, are told through the problems engine; the screen keeps working on sRGB meanwhile.
+static void applySavedDisplayProfile(BackendOutput *output, OutputChangeSet &changeset)
+{
+    const auto record = findDisplayProfileRecord(output);
+    if (!record) {
+        return;
+    }
+    qCDebug(KWIN_OUTPUT_CONFIG) << "Display profile record" << record->recordFile << record->id << "matches" << output->name();
+    if (!record->iccPath || !QFile::exists(*record->iccPath)) {
+        if (!record->offerCommand.isEmpty()) {
+            setColourProfileOffer(output, record->offerCommand);
+        } else {
+            setColourProfileFailure(output, record->iccPath.value_or(QString()), ColourProfileFailure::Missing);
+        }
+        return;
+    }
+    auto profile = IccProfile::load(*record->iccPath);
+    if (!profile) {
+        qCWarning(KWIN_OUTPUT_CONFIG) << "The colour profile" << *record->iccPath << "saved for" << output->name() << "could not be read:" << profile.error();
+        setColourProfileFailure(output, *record->iccPath, ColourProfileFailure::Unreadable);
+        return;
+    }
+    changeset.colorProfileSource = BackendOutput::ColorProfileSource::ICC;
+    changeset.iccProfilePath = *record->iccPath;
+    changeset.iccProfile = std::shared_ptr<IccProfile>(std::move(*profile));
+    setColourProfileFailure(output, *record->iccPath, std::nullopt);
+    setColourProfileOffer(output, {});
+}
+
 void OutputConfigurationStore::storeConfig(const QList<BackendOutput *> &allOutputs, bool isLidClosed)
 {
+    // a colour profile the person now has (through an offer's command or by their own hand) ends the notices about it
+    for (BackendOutput *output : allOutputs) {
+        if (output->colorProfileSource() == BackendOutput::ColorProfileSource::ICC && output->iccProfile()) {
+            setColourProfileOffer(output, {});
+            setColourProfileFailure(output, QString(), std::nullopt);
+        }
+    }
     QList<BackendOutput *> relevantOutputs;
     std::copy_if(allOutputs.begin(), allOutputs.end(), std::back_inserter(relevantOutputs), [](BackendOutput *output) {
         return !output->isNonDesktop() && !output->isPlaceholder();
@@ -513,6 +555,7 @@ void OutputConfigurationStore::storeConfig(const QList<BackendOutput *> &allOutp
             .headsetView = output->isSplitEyeDisplay() ? std::make_optional(output->headsetView()) : std::nullopt,
             .automaticMode = output->capabilities().testFlag(BackendOutput::Capability::AutomaticMode) ? std::make_optional(output->automaticMode()) : std::nullopt,
             .transmissionSize = output->capabilities().testFlag(BackendOutput::Capability::TransmissionSize) ? std::make_optional(output->transmissionSize()) : std::nullopt,
+            .colorIntensity = output->colorIntensity(),
         };
         *outputIt = SetupState{
             .outputIndex = *outputIndex,
@@ -677,6 +720,7 @@ OutputConfiguration OutputConfigurationStore::setupToConfig(Setup *setup, const 
             .otherStereoFormats = output->initialVirtualMode() && !output->offersNetworkFormats() ? output->isSplitEyeDisplay() : (glassesTwinChosen ? std::optional<bool>(true) : state.otherStereoFormats),
             .stereoGlasses = stereoGlasses,
             .headsetView = state.headsetView,
+            .colorIntensity = state.colorIntensity.value_or(1.0),
         };
         restoreSplitEyePanel(output, effectiveMode, state.automaticMode, state.mode, state.transmissionSize, *ret.changeSet(output));
     }
@@ -878,8 +922,17 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
             .anaglyph = existingData.anaglyph.value_or(false),
             .otherStereoFormats = output->initialVirtualMode() && !output->offersNetworkFormats() ? output->isSplitEyeDisplay() : (glassesTwinChosen || existingData.otherStereoFormats.value_or(output->otherStereoFormats())),
             .stereoGlasses = stereoGlasses,
+            .colorIntensity = existingData.colorIntensity.value_or(1.0),
         };
         restoreSplitEyePanel(output, modeline, existingData.automaticMode, existingData.mode, existingData.transmissionSize, *changeset);
+        // An output that has no colour profile source of its own yet starts on the colours its EDID declares, when they
+        // are real colours (the base block's chromaticity, not the default colorimetry KWin puts in their place); a
+        // source the person or an earlier generation saved is kept.
+        if (!existingData.colorProfileSource && (output->capabilities() & BackendOutput::Capability::BuiltInColorProfile) && output->edid().hasDeclaredColorimetry()) {
+            changeset->colorProfileSource = BackendOutput::ColorProfileSource::EDID;
+        } else if (!existingData.colorProfileSource) {
+            applySavedDisplayProfile(output, *changeset);
+        }
         if (setupState) {
             priority = std::max(setupState->priority + 1, priority);
         } else {
@@ -1534,6 +1587,10 @@ void OutputConfigurationStore::load()
         if (data.value("automaticMode").isBool()) {
             state.automaticMode = data.value("automaticMode").toBool();
         }
+        // row 687: kept only inside the range the setting has
+        if (const auto it = data.find("colorIntensity"); it != data.end() && it->isDouble() && it->toDouble() >= 0 && it->toDouble() <= 2) {
+            state.colorIntensity = it->toDouble();
+        }
         if (const QJsonObject size = data.value("transmissionSize").toObject(); size.value("width").isDouble() && size.value("height").isDouble()) {
             state.transmissionSize = QSize(size.value("width").toInt(), size.value("height").toInt());
         }
@@ -1903,6 +1960,10 @@ void OutputConfigurationStore::save()
         }
         if (output.stereoGlasses) {
             o["stereoGlasses"] = *output.stereoGlasses;
+        }
+        if (output.colorIntensity) {
+            // the setting is kept as a float: saved at the protocol's own step (10000 is 1) instead of its rounding noise
+            o["colorIntensity"] = std::round(*output.colorIntensity * 10'000) / 10'000;
         }
         if (output.automaticMode) {
             o["automaticMode"] = *output.automaticMode;

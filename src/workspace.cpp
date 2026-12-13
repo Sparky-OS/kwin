@@ -573,6 +573,35 @@ OutputConfigurationError Workspace::applyOutputConfiguration(OutputConfiguration
             return OutputConfigurationError::Unknown;
         }
     }
+    // row 687: the two outputs of a stereo pair show one colour intensity, so each eye is changed alike: a value changed
+    // on one is set on both; two values that differ otherwise take the left or back output's
+    for (BackendOutput *output : outputs) {
+        const auto change = config.changeSet(output);
+        const auto role = change->stereoPairRole.value_or(output->stereoPairRole());
+        if (change->stereoPairMode.value_or(output->stereoPairMode()) == StereoPairMode::None
+            || (role != StereoPairRole::Left && role != StereoPairRole::Back)) {
+            continue;
+        }
+        const QString partnerUuid = effectivePartner(output);
+        const auto partnerIt = std::ranges::find_if(outputs, [&](BackendOutput *candidate) {
+            return candidate != output && effectiveUuid(candidate) == partnerUuid;
+        });
+        if (partnerIt == outputs.end()) {
+            continue;
+        }
+        BackendOutput *partner = *partnerIt;
+        const auto partnerChange = config.changeSet(partner);
+        const float mine = change->colorIntensity.value_or(output->colorIntensity());
+        const float theirs = partnerChange->colorIntensity.value_or(partner->colorIntensity());
+        if (mine == theirs) {
+            continue;
+        }
+        const bool mineMoved = change->colorIntensity && float(*change->colorIntensity) != float(output->colorIntensity());
+        const bool theirsMoved = partnerChange->colorIntensity && float(*partnerChange->colorIntensity) != float(partner->colorIntensity());
+        const double value = theirsMoved && !mineMoved ? *partnerChange->colorIntensity : change->colorIntensity.value_or(output->colorIntensity());
+        change->colorIntensity = value;
+        partnerChange->colorIntensity = value;
+    }
     assignBrightnessDevices(config);
     const auto backendOutputs = outputs;
     if (config.source == OutputConfiguration::Source::User) {
