@@ -407,7 +407,7 @@ void BackendOutput::initializeVirtualOutput(const VirtualOutputProperties &prope
     information.initialVirtualMode = modeline;
     if (properties.splitEye) {
         // Row 1034: its picture is sent over a link, at a size of its own, and its mode can be chosen automatically
-        information.capabilities |= Capability::VirtualStereo | Capability::TransmissionSize | Capability::AutomaticMode;
+        information.capabilities |= Capability::VirtualStereo | Capability::StereoSwapEyes | Capability::TransmissionSize | Capability::AutomaticMode;
         information.transmissionBound = properties.pixelSize;
     } else if (properties.networked) {
         // a network screen offers the 3D formats and the eye swap a monitor offers: the device behind it
