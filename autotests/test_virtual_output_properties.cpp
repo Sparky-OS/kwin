@@ -185,6 +185,7 @@ private Q_SLOTS:
         QVERIFY(output);
         QVERIFY(output->capabilities().testFlag(BackendOutput::Capability::TransmissionSize));
         QVERIFY(output->capabilities().testFlag(BackendOutput::Capability::AutomaticMode));
+        QVERIFY(output->capabilities().testFlag(BackendOutput::Capability::StereoSwapEyes));
         QCOMPARE(output->transmissionBound(), QSize(1920, 1080));
         QVERIFY(output->transmissionSize().isEmpty());
         QVERIFY(output->automaticMode());
