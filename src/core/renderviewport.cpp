@@ -45,13 +45,20 @@ QMatrix4x4 RenderViewport::projectionMatrix() const
 void RenderViewport::setStereo(StereoEye eye, qreal depthScale)
 {
     m_stereoEye = eye;
+    m_stereoDepthScale = eye == StereoEye::None ? 0 : depthScale;
+    updateStereoProjection();
+}
+
+void RenderViewport::updateStereoProjection()
+{
     m_projectionMatrix = m_flatProjectionMatrix;
-    if (eye == StereoEye::None) {
+    if (m_stereoEye == StereoEye::None) {
         return;
     }
-    // x' = x + (+- depthScale / 2) * z, y' = y, z' = 0
+    // x' = x + (+- depthScale / 2) * z, y' = y, z' = 0; what is enlarged afterwards is drawn the enlargement
+    // times closer together, so that it is depthScale * z apart at the output
     QMatrix4x4 shear;
-    shear(0, 2) = (eye == StereoEye::Left ? 0.5 : -0.5) * depthScale;
+    shear(0, 2) = (m_stereoEye == StereoEye::Left ? 0.5 : -0.5) * m_stereoDepthScale / m_stereoMagnification;
     shear(2, 2) = 0;
     m_projectionMatrix = m_flatProjectionMatrix * shear;
 }
@@ -59,6 +66,22 @@ void RenderViewport::setStereo(StereoEye eye, qreal depthScale)
 StereoEye RenderViewport::stereoEye() const
 {
     return m_stereoEye;
+}
+
+qreal RenderViewport::stereoDepthScale() const
+{
+    return m_stereoDepthScale;
+}
+
+void RenderViewport::setStereoMagnification(qreal factor)
+{
+    m_stereoMagnification = factor > 0 ? factor : 1;
+    updateStereoProjection();
+}
+
+qreal RenderViewport::stereoMagnification() const
+{
+    return m_stereoMagnification;
 }
 
 RectF RenderViewport::renderRect() const

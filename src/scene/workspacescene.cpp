@@ -629,11 +629,25 @@ void WorkspaceScene::preparePaintGenericScreen()
     }
 }
 
+// An eye shift of @a shift device pixels of the output, as the logical offset it takes on @a viewport. On a
+// viewport whose picture an effect enlarges afterwards (Zoom, the Magnifier) it is drawn as many times smaller,
+// so that a level is as far apart at the output as without the enlargement.
+static qreal eyeOffset(int shift, const RenderViewport &viewport)
+{
+    return shift / (viewport.scale() * viewport.stereoMagnification());
+}
+
+// The same in whole device pixels of @a viewport, for the regions a shift moves
+static int eyeOffsetDevice(int shift, const RenderViewport &viewport)
+{
+    return std::lround(shift / viewport.stereoMagnification());
+}
+
 // Where a wallpaper whose copies are @a parallax pixels apart is drawn, in device pixels: the place of
 // its window without the columns either eye's copy leaves open, cut from both sides in both eyes
 static Region wallpaperPlace(const RenderViewport &viewport, const Window *window, int parallax)
 {
-    const int cut = StereoDepth::wallpaperCut(parallax);
+    const int cut = std::ceil(StereoDepth::wallpaperCut(parallax) / viewport.stereoMagnification());
     return Region(viewport.mapToDeviceCoordinatesAligned(window->frameGeometry()).adjusted(cut, 0, -cut, 0));
 }
 
@@ -849,7 +863,7 @@ void WorkspaceScene::paintOverlay(const RenderTarget &renderTarget, const Render
     if (eye != StereoEye::None && painted_screen && painted_screen->hasStereoEyes() && StereoDepth::isEnabled()) {
         const int width = painted_delegate->deviceRect().width();
         const int shift = StereoDepth::eyeShift(pointerParallax(), eye);
-        data.translate(shift / viewport.scale());
+        data.translate(eyeOffset(shift, viewport));
         bounds.adjust(-StereoDepth::maxEyeShift(width, painted_screen), 0, StereoDepth::maxEyeShift(width, painted_screen), 0);
     }
     const Region deviceRepaint = deviceRegion & bounds;
@@ -957,7 +971,7 @@ void WorkspaceScene::paintWindow(const RenderTarget &renderTarget, const RenderV
     if (shift) {
         // the window at its level: its copy in this eye, the other eye's the other way. The effects
         // get it with the window's paint data.
-        data.translate(shift / viewport.scale());
+        data.translate(eyeOffset(shift, viewport));
     }
     Region region = deviceRegion;
     if (parallax && item->window()->isDesktop()) {
@@ -1178,7 +1192,7 @@ void WorkspaceScene::drawStereoShadow(const RenderTarget &renderTarget, const Re
     const int casterShift = StereoDepth::eyeShift(stereoParallax(caster->window()), eye);
     const auto drawOn = [&](const Region &part, int shift) {
         WindowPaintData shadowData(data);
-        shadowData.translate((shift - casterShift) / viewport.scale());
+        shadowData.translate(eyeOffset(shift - casterShift, viewport));
         m_renderer->renderItem(renderTarget, viewport, caster, mask, part, shadowData, [this, caster, shadow](Item *item) {
             return (item != caster && item != shadow) || (painted_delegate && !painted_delegate->shouldRenderItem(item));
         }, [this](Item *item) {
@@ -1200,7 +1214,7 @@ void WorkspaceScene::drawStereoShadow(const RenderTarget &renderTarget, const Re
                 place &= wallpaperPlace(viewport, receiver, parallax);
             }
         } else {
-            place = Region(viewport.mapToDeviceCoordinatesAligned(receiver->frameGeometry())).translated(shift, 0);
+            place = Region(viewport.mapToDeviceCoordinatesAligned(receiver->frameGeometry())).translated(eyeOffsetDevice(shift, viewport), 0);
         }
         if (open.intersects(place)) {
             drawOn(open.intersected(place), shift);
@@ -1267,7 +1281,7 @@ void WorkspaceScene::drawWindowPart(const RenderTarget &renderTarget, const Rend
     }
     const QPointF position = part->position();
     WindowPaintData partData(data);
-    partData.setXTranslation(data.xTranslation() + windowItem->position().x() + data.xScale() * (offset.x() + position.x()) - position.x() + shift / viewport.scale());
+    partData.setXTranslation(data.xTranslation() + windowItem->position().x() + data.xScale() * (offset.x() + position.x()) - position.x() + eyeOffset(shift, viewport));
     partData.setYTranslation(data.yTranslation() + windowItem->position().y() + data.yScale() * (offset.y() + position.y()) - position.y());
     partData.multiplyOpacity(opacity);
     m_renderer->renderItem(renderTarget, viewport, part, mask, deviceRegion, partData, filter, holeFilter);

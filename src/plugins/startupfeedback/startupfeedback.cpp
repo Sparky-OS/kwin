@@ -242,7 +242,8 @@ void StartupFeedbackEffect::paintScreen(const RenderTarget &renderTarget, const 
             const Rect view = screen->geometryF().scaled(screen->scale()).rounded();
             shift = StereoDepth::eyeShift(StereoDepth::parallax(iconDepth(screen), view.width()), viewport.stereoEye());
         }
-        mvp.translate(pixelGeometry.x() + shift, pixelGeometry.y());
+        // under Zoom the icon's plane stays as far apart as at 1x (RenderViewport::setStereoMagnification)
+        mvp.translate(pixelGeometry.x() + shift / viewport.stereoMagnification(), pixelGeometry.y());
         shader->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, mvp);
         shader->setColorspaceUniforms(ColorDescription::sRGB, renderTarget.colorDescription(), RenderingIntent::Perceptual);
         texture->render(pixelGeometry.size());

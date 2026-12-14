@@ -354,6 +354,12 @@ void ZoomEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewp
     // Render the scene in an offscreen texture and then upscale it.
     RenderTarget offscreenRenderTarget(offscreenData->framebuffer.get(), renderTarget.colorDescription());
     RenderViewport offscreenViewport(viewport.renderRect(), viewport.scale(), offscreenRenderTarget, QPoint());
+    if (viewport.stereoEye() != StereoEye::None) {
+        // an eye of a stereo output: the scene drawn offscreen is the same eye, and as it is enlarged m_zoom times
+        // below, its depth is drawn m_zoom times closer, so that every level is as far apart at the output as at 1x
+        offscreenViewport.setStereo(viewport.stereoEye(), viewport.stereoDepthScale());
+        offscreenViewport.setStereoMagnification(viewport.stereoMagnification() * m_zoom);
+    }
     GLFramebuffer::pushFramebuffer(offscreenData->framebuffer.get());
     effects->paintScreen(offscreenRenderTarget, offscreenViewport, mask, deviceRegion, screen);
     GLFramebuffer::popFramebuffer();

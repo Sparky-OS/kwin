@@ -11,6 +11,13 @@
         <entry name="Height" type="UInt">
             <default>200</default>
         </entry>
+        <!-- On a 3D output: how far toward the viewer the magnifier's area stands, in percent of the popped limit
+             of the 3D depth settings (0 at the screen, 100 at the popped limit) -->
+        <entry name="Depth" type="Int">
+            <default>100</default>
+            <min>0</min>
+            <max>100</max>
+        </entry>
     </group>
 
     <!-- Shared with zoom effect for convenience -->

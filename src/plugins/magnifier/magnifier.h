@@ -58,6 +58,8 @@ private:
     Rect visibleArea(QPointF pos = cursorPos()) const;
     void setTargetZoom(double zoomFactor);
     void realtimeZoom(double delta);
+    bool paintStereoSource(const RenderTarget &renderTarget, const RenderViewport &viewport, int mask, const RectF &source, const Rect &area, LogicalOutput *screen);
+    int areaEyeShift(const RenderViewport &viewport, LogicalOutput *screen) const;
 
     std::unique_ptr<QTimer> m_configurationTimer;
     double m_zoom;
@@ -73,6 +75,11 @@ private:
     QSize m_magnifierSize;
     std::unique_ptr<GLTexture> m_texture;
     std::unique_ptr<GLFramebuffer> m_fbo;
+    // on an eye of a stereo output: the source area painted again for that eye, at the output's scale
+    std::unique_ptr<GLTexture> m_stereoTexture;
+    std::unique_ptr<GLFramebuffer> m_stereoFbo;
+    // how far toward the viewer the area stands, a part of the person's popped limit (0 the screen, 1 the limit)
+    qreal m_depth = 1;
 };
 
 } // namespace

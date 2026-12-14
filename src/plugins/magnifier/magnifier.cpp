@@ -18,10 +18,13 @@
 
 #include <KStandardActions>
 
+#include "core/output.h"
+#include "core/rendertarget.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
 #include "opengl/eglcontext.h"
 #include "opengl/glutils.h"
+#include "scene/stereodepth.h"
 #include "utils/keys.h"
 #include <KGlobalAccel>
 
@@ -109,6 +112,7 @@ void MagnifierEffect::reconfigure(ReconfigureFlags)
     height = MagnifierConfig::height();
     m_magnifierSize = QSize(width, height);
     m_zoomFactor = MagnifierConfig::zoomFactor();
+    m_depth = std::clamp(MagnifierConfig::depth(), 0, 100) / 100.0;
 
     const Qt::KeyboardModifiers pointerAxisModifiers = stringToKeyboardModifiers(MagnifierConfig::pointerAxisGestureModifiers());
     if (m_axisModifiers != pointerAxisModifiers) {
@@ -148,6 +152,8 @@ void MagnifierEffect::prePaintScreen(ScreenPrePaintData &data)
         // zoom ended - delete FBO and texture
         m_fbo.reset();
         m_texture.reset();
+        m_stereoFbo.reset();
+        m_stereoTexture.reset();
     } else if (!m_texture || m_texture->size() != m_magnifierSize) {
         if (auto texture = GLTexture::allocate(GL_RGBA16F, m_magnifierSize)) {
             texture->setWrapMode(GL_CLAMP_TO_EDGE);
@@ -167,6 +173,11 @@ void MagnifierEffect::prePaintScreen(ScreenPrePaintData &data)
     effects->prePaintScreen(data);
     if (m_zoom != 1.0) {
         data.paint += visibleArea();
+        if (data.screen && data.screen->hasStereoEyes()) {
+            // each eye paints the scene of the area again for the glass (paintStereoSource): a frame that paints
+            // every window, whatever was damaged
+            data.mask |= PAINT_SCREEN_TRANSFORMED;
+        }
     }
 }
 
@@ -183,13 +194,22 @@ void MagnifierEffect::paintScreen(const RenderTarget &renderTarget, const Render
                       cursor.y() - (double)area.height() / (m_zoom * 2),
                       (double)area.width() / m_zoom, (double)area.height() / m_zoom);
         if (effects->isOpenGLCompositing()) {
-            m_fbo->blitFromRenderTarget(renderTarget, viewport, srcArea.toRect(), Rect(QPoint(), m_fbo->size()));
+            // On an eye of a stereo output the area, its picture and its frame, stands toward the viewer at its level,
+            // each eye's copy shifted as a popped element's is, and the picture is this eye's scene of the source area
+            // painted again with its depth enlarged no more than at 1x: inside the glass every window keeps its own
+            // parallax, on the glass's plane. Everywhere else the picture is the screen's, as it was.
+            const bool stereo = viewport.stereoEye() != StereoEye::None && screen && screen->hasStereoEyes()
+                && paintStereoSource(renderTarget, viewport, mask, srcArea, area, screen);
+            const int shift = stereo ? areaEyeShift(viewport, screen) : 0;
+            if (!stereo) {
+                m_fbo->blitFromRenderTarget(renderTarget, viewport, srcArea.toRect(), Rect(QPoint(), m_fbo->size()));
+            }
             // paint magnifier
             auto s = ShaderManager::instance()->pushShader(ShaderTrait::MapTexture);
             QMatrix4x4 mvp = viewport.projectionMatrix();
-            mvp.translate(area.x() * scale, area.y() * scale);
+            mvp.translate(area.x() * scale + shift, area.y() * scale);
             s->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, mvp);
-            m_texture->render(area.size() * scale);
+            (stereo ? m_stereoTexture : m_texture)->render(area.size() * scale);
             ShaderManager::instance()->popShader();
 
             GLVertexBuffer *vbo = GLVertexBuffer::streamingBuffer();
@@ -230,7 +250,11 @@ void MagnifierEffect::paintScreen(const RenderTarget &renderTarget, const Render
             vbo->setVertices(verts);
 
             ShaderBinder binder(ShaderTrait::UniformColor);
-            binder.shader()->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, viewport.projectionMatrix());
+            QMatrix4x4 frameMvp = viewport.projectionMatrix();
+            if (shift) {
+                frameMvp.translate(shift, 0);
+            }
+            binder.shader()->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, frameMvp);
             binder.shader()->setUniform(GLShader::ColorUniform::Color, QColor(0, 0, 0));
             vbo->render(GL_TRIANGLES);
         }
@@ -243,6 +267,58 @@ void MagnifierEffect::postPaintScreen()
         effects->addRepaint(visibleArea());
     }
     effects->postPaintScreen();
+}
+
+// The scene of @a source (logical) painted again for the eye of @a viewport into a texture of its own, at the glass's
+// resolution: @a source enlarged onto @a area as the blit's picture is, but every window drawn there directly, so that the eye
+// shift of each level is a whole number of the glass's pixels and a level inside the glass is exactly as far apart at the output
+// as it is outside at 1x. (A picture at the output's scale, enlarged afterwards, would round each shift to whole source pixels:
+// to a multiple of the zoom at the output.)
+bool MagnifierEffect::paintStereoSource(const RenderTarget &renderTarget, const RenderViewport &viewport, int mask, const RectF &source, const Rect &area, LogicalOutput *screen)
+{
+    if (source.isEmpty()) {
+        return false;
+    }
+    // the scale at which the source fills the glass, and the device size of that picture as RenderViewport makes it
+    const qreal sourceScale = area.width() * viewport.scale() / source.width();
+    const QSize size = source.scaled(sourceScale).rounded().size();
+    if (size.isEmpty()) {
+        return false;
+    }
+    if (!m_stereoTexture || m_stereoTexture->size() != size) {
+        m_stereoFbo.reset();
+        m_stereoTexture = GLTexture::allocate(GL_RGBA16F, size);
+        if (!m_stereoTexture) {
+            return false;
+        }
+        m_stereoTexture->setWrapMode(GL_CLAMP_TO_EDGE);
+        m_stereoTexture->setFilter(GL_LINEAR);
+        m_stereoFbo = std::make_unique<GLFramebuffer>(m_stereoTexture.get());
+    }
+    if (!m_stereoFbo->valid()) {
+        return false;
+    }
+    RenderTarget target(m_stereoFbo.get(), renderTarget.colorDescription());
+    RenderViewport sourceViewport(source, sourceScale, target, QPoint());
+    // the effects' depth per logical pixel of this viewport, as the output's is per its own; and the picture reaches the output
+    // at the size it is drawn (but for rounding), so the levels need no more than that
+    sourceViewport.setStereo(viewport.stereoEye(), viewport.stereoDepthScale() * viewport.scale() / sourceScale);
+    sourceViewport.setStereoMagnification(viewport.stereoMagnification() * area.width() * viewport.scale() / size.width());
+    GLFramebuffer::pushFramebuffer(m_stereoFbo.get());
+    effects->paintScreen(target, sourceViewport, mask | PAINT_SCREEN_TRANSFORMED, Region(Rect(QPoint(), size)), screen);
+    GLFramebuffer::popFramebuffer();
+    return true;
+}
+
+// The eye shift of the area's level on @a viewport, in device pixels: a part of the person's popped limit on this output, made
+// into the parallax between the eyes as every popped element's is
+int MagnifierEffect::areaEyeShift(const RenderViewport &viewport, LogicalOutput *screen) const
+{
+    if (!StereoDepth::isEnabled()) {
+        return 0;
+    }
+    const qreal depth = StereoDepth::poppedLimit(screen) * m_depth;
+    return StereoDepth::eyeShift(StereoDepth::parallax(depth, viewport.deviceSize().width()), viewport.stereoEye());
 }
 
 Rect MagnifierEffect::magnifierArea(QPointF pos) const

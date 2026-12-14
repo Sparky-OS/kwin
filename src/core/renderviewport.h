@@ -37,6 +37,19 @@ public:
      */
     void setStereo(StereoEye eye, qreal depthScale);
     StereoEye stereoEye() const;
+    /**
+     * The @a depthScale given to setStereo(), 0 on a viewport that has no eye.
+     */
+    qreal stereoDepthScale() const;
+
+    /**
+     * Tell this viewport that what is painted on it is enlarged @a factor times before it reaches the output, as
+     * Zoom and the Magnifier enlarge the scene they paint offscreen. The two eyes stay as far apart at the output
+     * as without the enlargement: the shear of setStereo() and the eye shift of each depth level are divided by
+     * @a factor, so the enlargement leaves every level where it is. It is 1 unless an effect sets it.
+     */
+    void setStereoMagnification(qreal factor);
+    qreal stereoMagnification() const;
     RectF renderRect() const;
     Rect scaledRenderRect() const;
     double scale() const;
@@ -82,6 +95,10 @@ private:
     QMatrix4x4 m_projectionMatrix;
     StereoEye m_stereoEye = StereoEye::None;
     const double m_scale;
+    qreal m_stereoDepthScale = 0;
+    qreal m_stereoMagnification = 1;
+
+    void updateStereoProjection();
 };
 
 } // namespace KWin
