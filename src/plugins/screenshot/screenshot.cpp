@@ -357,14 +357,20 @@ std::optional<QImage> ScreenShotManager::takeStereoScreenShotWorkspace(ScreenSho
     QImage result(QSize(eyeSize.width() * 2, eyeSize.height()), QImage::Format_ARGB32_Premultiplied);
     result.fill(Qt::transparent);
     QPainter painter(&result);
+    // Beside a 3D output a 2D output shows one picture, the same in both eyes. With no 3D output at all, the pair is the
+    // stereo content's: an output whose picture holds two views gives each eye its own.
+    const bool stereoOutput = std::ranges::any_of(outputs, [](LogicalOutput *output) {
+        return output->hasStereoEyes();
+    });
     for (LogicalOutput *output : outputs) {
         const auto image = takeScreenShot(output, flags, pidToHide);
         if (!image) {
             return std::nullopt;
         }
-        const int sourceWidth = image->width() / (screenShotIsStereo(output) ? 2 : 1);
+        const bool twoViews = screenShotIsStereo(output);
+        const int sourceWidth = image->width() / (twoViews ? 2 : 1);
         const QRectF leftSource(0, 0, sourceWidth, image->height());
-        const QRectF rightSource(output->hasStereoEyes() ? sourceWidth : 0, 0, sourceWidth, image->height());
+        const QRectF rightSource(output->hasStereoEyes() || (!stereoOutput && twoViews) ? sourceWidth : 0, 0, sourceWidth, image->height());
         const Rect section = output->geometry();
         const QRect target(qRound((section.x() - geometry.x()) * scale), qRound((section.y() - geometry.y()) * scale),
                            qRound(section.width() * scale), qRound(section.height() * scale));

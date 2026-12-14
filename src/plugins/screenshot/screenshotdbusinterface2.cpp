@@ -465,10 +465,14 @@ void ScreenShotDBusInterface2::takeScreenShotWorkspace(ScreenShotFlags flags,
     const bool stereoOutput = std::ranges::any_of(workspace()->outputs(), [](LogicalOutput *output) {
         return output->hasStereoEyes();
     });
-    const auto result = stereoOutput ? m_effect->takeStereoScreenShotWorkspace(flags, pid) : m_effect->takeScreenShotWorkspace(flags, pid);
+    // whether the picture holds two eyes, as the other captures say it: a 3D output, or stereo content shown on a 2D one
+    const bool stereo = stereoOutput || std::ranges::any_of(workspace()->outputs(), [](LogicalOutput *output) {
+        return screenShotIsStereo(output);
+    });
+    const auto result = stereo ? m_effect->takeStereoScreenShotWorkspace(flags, pid) : m_effect->takeScreenShotWorkspace(flags, pid);
     if (result) {
         sink->flush(*result, QVariantMap{
-                                 {QStringLiteral("stereo"), stereoOutput},
+                                 {QStringLiteral("stereo"), stereo},
                                  {QStringLiteral("stereoOutput"), stereoOutput},
                              });
     } else {
