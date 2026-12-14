@@ -105,6 +105,9 @@ void ScreenshotReplyTest::testReply_data()
     }
     QTest::newRow("3d-workspace-mono-left") << QStringLiteral("CaptureWorkspace") << uint(0) << true << true << 0;
     QTest::newRow("3d-workspace-mono-right") << QStringLiteral("CaptureWorkspace") << uint(0) << true << true << 1;
+    // two outputs, neither in 3D, a declared window on either: the workspace's pair is the content's, a left-first pair
+    QTest::newRow("2d-workspace-two-outputs-declared-right") << QStringLiteral("CaptureWorkspace") << uint(0) << false << true << 1;
+    QTest::newRow("2d-workspace-two-outputs-declared-left") << QStringLiteral("CaptureWorkspace") << uint(0) << false << true << 0;
 }
 
 void ScreenshotReplyTest::testReply()
@@ -192,14 +195,16 @@ void ScreenshotReplyTest::testReply()
     QTRY_VERIFY_WITH_TIMEOUT((raw.append(pipeInput.readAll()), raw.size() == byteCount), 10000);
     QCOMPARE(metadata.value(QStringLiteral("width")).toInt(), expectedSize.width());
     QCOMPARE(metadata.value(QStringLiteral("height")).toInt(), expectedSize.height());
-    const bool expectedStereo = method == QStringLiteral("CaptureWorkspace") && !stereoOutput ? false : pair;
-    QCOMPARE(metadata.value(QStringLiteral("stereo")).toBool(), expectedStereo);
+    // "stereo" says whether the picture holds two eyes, "stereoOutput" whether the screen is in 3D (Daniel, 2026-11-20: the mode
+    // and the content are two facts), for the workspace as for every other capture
+    QCOMPARE(metadata.value(QStringLiteral("stereo")).toBool(), pair);
     QVERIFY(metadata.contains(QStringLiteral("stereoOutput")));
     QCOMPARE(metadata.value(QStringLiteral("stereoOutput")).toBool(), stereoOutput);
     const QImage captured(reinterpret_cast<const uchar *>(raw.constData()), expectedSize.width(), expectedSize.height(), metadata.value(QStringLiteral("stride")).toInt(), QImage::Format(metadata.value(QStringLiteral("format")).toInt()));
     const QPoint sample = windowRequest ? QPoint(20, 20) : method == QStringLiteral("CaptureArea") ? QPoint(30, 30) : QPoint(110 + (monoNeighbor == 1 ? 320 : 0), 90);
     QCOMPARE(captured.pixelColor(sample), QColor(Qt::red));
-    if (pair) QCOMPARE(captured.pixelColor(sample + QPoint(eyeSize.width(), 0)), QColor(declared && monoNeighbor < 0 ? Qt::blue : Qt::red));
+    // a 2D output beside a 3D one shows one picture in both eyes; with no 3D output the right eye is the content's right view
+    if (pair) QCOMPARE(captured.pixelColor(sample + QPoint(eyeSize.width(), 0)), QColor(declared && (monoNeighbor < 0 || !stereoOutput) ? Qt::blue : Qt::red));
 }
 
 }
