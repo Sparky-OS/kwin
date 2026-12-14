@@ -37,7 +37,8 @@ class Window;
  * notifications and on-screen displays shown over it) is the one exception to "nothing goes
  * beyond": it stacks further out than the popped limit, each layer a step nearer than the layer
  * under it, the layers sharing one more popped limit. Fullscreen windows and windows that are not part of
- * the desktop's own elements stay at the screen's level.
+ * the desktop's own elements stay at the screen's level, and so does a caption or subtitle shown over the desktop (a layer
+ * surface whose namespace is one of the person's CaptionScopes): one picture, the same in both eyes, never in the pile.
  *
  * Nothing is behind what it covers: the active window comes to the screen's level once it is on
  * top of the windows it overlaps, so with a delayed raise it stays in their pile until it is

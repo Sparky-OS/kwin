@@ -289,6 +289,9 @@
             <default>10</default>
             <min>0</min>
         </entry>
+        <entry name="CaptionScopes" type="StringList">
+            <default>kaption-overlay</default>
+        </entry>
         <entry name="EffectSunkLimit" type="Double">
             <default>30</default>
             <min>0</min>

@@ -656,6 +656,19 @@ void Options::setStereoPopupBorder(qreal border)
     }
 }
 
+QStringList Options::stereoCaptionScopes() const
+{
+    return m_stereoCaptionScopes;
+}
+
+void Options::setStereoCaptionScopes(const QStringList &scopes)
+{
+    if (scopes != m_stereoCaptionScopes) {
+        m_stereoCaptionScopes = scopes;
+        Q_EMIT stereoDepthChanged();
+    }
+}
+
 qreal Options::stereoEffectSunkLimit() const
 {
     return m_stereoEffectSunkLimit;
@@ -861,6 +874,7 @@ void Options::syncFromKcfgc()
         Q_EMIT stereoDepthChanged();
     }
     setStereoPopupBorder(m_settings->popupBorder());
+    setStereoCaptionScopes(m_settings->captionScopes());
     setStereoEffectSunkLimit(m_settings->effectSunkLimit());
     setStereoEffectPoppedLimit(m_settings->effectPoppedLimit());
     setInteractiveWindowMoveEnabled(m_settings->interactiveWindowMoveEnabled());

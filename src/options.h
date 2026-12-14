@@ -16,6 +16,7 @@
 
 #include <KConfigWatcher>
 #include <QHash>
+#include <QStringList>
 
 #include <utility>
 
@@ -665,6 +666,11 @@ public:
      * Zero switches it off.
      */
     qreal stereoPopupBorder() const;
+    /**
+     * The layer-shell namespaces (the purpose a client states for its layer surface) of caption and subtitle overlays: such a
+     * surface is drawn at the screen's level, the same picture in both eyes.
+     */
+    QStringList stereoCaptionScopes() const;
     qreal stereoEffectSunkLimit() const;
     qreal stereoEffectPoppedLimit() const;
     bool interactiveWindowMoveEnabled() const;
@@ -734,6 +740,7 @@ public:
     void setStereoElementLimit(qreal limit);
     std::pair<qreal, qreal> stereoDisplayDepthOverrides(const QString &outputId) const;
     void setStereoPopupBorder(qreal border);
+    void setStereoCaptionScopes(const QStringList &scopes);
     void setStereoEffectSunkLimit(qreal limit);
     void setStereoEffectPoppedLimit(qreal limit);
     void setInteractiveWindowMoveEnabled(bool set);
@@ -999,6 +1006,8 @@ private:
 
     Qt::Corner m_pictureInPictureHomeCorner = Qt::BottomRightCorner;
     int m_pictureInPictureMargin = 20;
+    // last, so that every member before it keeps its place in libkwin's layout
+    QStringList m_stereoCaptionScopes;
 
     MouseCommand wheelToMouseCommand(MouseWheelCommand com, qreal delta) const;
 };

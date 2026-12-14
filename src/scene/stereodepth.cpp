@@ -11,6 +11,7 @@
 #include "effect/effecthandler.h"
 #include "layershellv1window.h"
 #include "options.h"
+#include "wayland/layershell_v1.h"
 #include "wayland/surface.h"
 #include "window.h"
 #include "workspace.h"
@@ -103,6 +104,15 @@ static bool coversOutputOnTop(const Window *window)
         && window->frameGeometry().contains(output->geometryF());
 }
 
+// A caption or a subtitle shown over the desktop: a layer-shell surface whose namespace, the purpose its client states for it, is one
+// of the person's CaptionScopes. It is one picture drawn the same in both eyes, with no depth of its own and no shift (Daniel,
+// 2026-11-22: "captions are subtitles, and thus, rendered the same on both eyes"), so it is never a window of the pile and covers none.
+static bool isCaption(const Window *window)
+{
+    const auto layerWindow = qobject_cast<const LayerShellV1Window *>(window);
+    return layerWindow && options->stereoCaptionScopes().contains(layerWindow->shellSurface()->scope(), Qt::CaseInsensitive);
+}
+
 static bool isOnStage(const Window *window, const LogicalOutput *output)
 {
     return window->output() == output && window->isShown() && window->isOnCurrentDesktop() && window->isOnCurrentActivity();
@@ -127,7 +137,7 @@ static Role roleOf(const Window *window)
 {
     if (window->isDeleted() || window->isFullScreen() || window->isLockScreen() || window->isInternal()
         || window->isOutline() || window->isInputMethod() || window->isDNDIcon() || window->isPictureInPicture()
-        || coversOutputOnTop(window)) {
+        || coversOutputOnTop(window) || isCaption(window)) {
         return Role::Fixed;
     }
     if (window->isDesktop()) {
