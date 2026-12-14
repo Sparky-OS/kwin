@@ -9,6 +9,7 @@ integrationTest(NAME testQuickScreens SRCS quick_screens_test.cpp)
 integrationTest(NAME testQuickStereo SRCS quick_stereo_test.cpp LIBS screenshot_test_support)
 integrationTest(NAME testStartupFeedbackStereo SRCS startup_feedback_stereo_test.cpp LIBS screenshot_test_support BUILTIN_EFFECTS)
 integrationTest(NAME testFallApartStereo SRCS fallapart_stereo_test.cpp LIBS screenshot_test_support BUILTIN_EFFECTS)
+integrationTest(NAME testZoomMagnifierStereo SRCS zoom_magnifier_stereo_test.cpp LIBS screenshot_test_support BUILTIN_EFFECTS)
 
 if(KWIN_BUILD_X11)
     integrationTest(NAME testTranslucency SRCS translucency_test.cpp LIBS XCB::ICCCM BUILTIN_EFFECTS)
