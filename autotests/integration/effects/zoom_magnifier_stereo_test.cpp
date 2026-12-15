@@ -54,6 +54,10 @@ private Q_SLOTS:
     void testZoomPansBothEyesTogether();
     void testZoomOnTwoDimensionalOutput_data();
     void testZoomOnTwoDimensionalOutput();
+    void testZoomTwoDimensionalOutputBesideStereo_data();
+    void testZoomTwoDimensionalOutputBesideStereo();
+    void testZoomStereoOutputBesideTwoDimensional_data();
+    void testZoomStereoOutputBesideTwoDimensional();
     void testMagnifierStandsTowardTheViewer_data();
     void testMagnifierStandsTowardTheViewer();
     void testMagnifierOnTwoDimensionalOutput();
@@ -148,11 +152,11 @@ static void settle()
     QTest::qWait(100);
 }
 
-static std::optional<QImage> capture()
+static std::optional<QImage> capture(LogicalOutput *output = firstOutput())
 {
     settle();
     ScreenShotManager manager;
-    auto image = manager.takeScreenShot(firstOutput(), ScreenShotFlags(), std::nullopt);
+    auto image = manager.takeScreenShot(output, ScreenShotFlags(), std::nullopt);
     if (image) {
         *image = image->convertToFormat(QImage::Format_RGB32);
     }
@@ -434,6 +438,94 @@ void ZoomMagnifierStereoTest::testZoomOnTwoDimensionalOutput()
     // the centroid of its pixels, half a pixel left of its centre
     QVERIFY2(std::abs(beneath.x - (s_pointer.x() - 20 * zoom - 0.5)) < 0.6, qPrintable(QStringLiteral("window beneath at %1").arg(beneath.x)));
     QVERIFY2(std::abs(beneath.width - 24 * zoom) <= 1, qPrintable(QStringLiteral("width %1").arg(beneath.width)));
+}
+
+// two outputs side by side: the first shows 3D, the second, right of it, does not
+static void twoOutputs()
+{
+    Test::setOutputConfig({
+        Test::OutputInfo{.geometry = Rect(QPoint(), s_outputSize), .modes = {plainMode(), stereoMode()}},
+        Test::OutputInfo{.geometry = Rect(QPoint(s_outputSize.width(), 0), s_outputSize), .modes = {plainMode()}},
+    });
+    QCOMPARE(workspace()->outputs().size(), 2);
+    QVERIFY(stereoOutput(true));
+    QCOMPARE(firstOutput()->geometry().x(), 0);
+    QVERIFY(!workspace()->outputs().at(1)->hasStereoEyes());
+}
+
+// the grey backdrop over both outputs, a green window a layer behind the screen at @a beneath, and the active window, blue, far
+// from it on the 3D output
+static void createTwoOutputScene(ZoomScene &scene, const QRect &beneath)
+{
+    scene.backdrop = createWindow(QColor(128, 128, 128), QPoint(0, 0), QSize(2 * s_outputSize.width(), s_outputSize.height()));
+    scene.beneath = createWindow(QColor(0, 200, 0), beneath.topLeft(), beneath.size());
+    scene.active = createWindow(QColor(0, 0, 255), QPoint(40, 100), QSize(24, 40));
+    QVERIFY(scene.backdrop->window && scene.beneath->window && scene.active->window);
+    workspace()->activateWindow(scene.active->window);
+    QVERIFY(Test::waylandSync());
+}
+
+void ZoomMagnifierStereoTest::testZoomTwoDimensionalOutputBesideStereo_data()
+{
+    QTest::addColumn<qreal>("zoom");
+    QTest::newRow("2x") << 2.0;
+    QTest::newRow("4x") << 4.0;
+}
+
+void ZoomMagnifierStereoTest::testZoomTwoDimensionalOutputBesideStereo()
+{
+    // a 2D output beside a 3D one, the pointer on the 3D one: the zoom shows part of the 3D output's area on the 2D output, and
+    // there every window is as a 2D output shows it, with no eye shift at any zoom (row 824, continuation 1)
+    QFETCH(qreal, zoom);
+    twoOutputs();
+    QVERIFY(!QTest::currentTestFailed());
+    ZoomScene scene;
+    createTwoOutputScene(scene, QRect(290, 100, 16, 40));
+    const QPointF pointer(240, 120);
+    pointerTo(pointer);
+    loadEffect(QStringLiteral("zoom"));
+    zoomTo(zoom);
+    const auto image = capture(workspace()->outputs().at(1));
+    QVERIFY(image);
+    QCOMPARE(image->width(), s_outputSize.width());
+    const Place beneath = placeOf(*image, 0, Colour::Green);
+    QVERIFY(beneath.amount > 4);
+    // a logical x shows at -int(pointer * (zoom - 1)) + zoom * x on the whole desktop, and the 2D output starts at 320; the
+    // centroid of the window's pixels is half a pixel left of its centre (298)
+    const qreal expected = -int(pointer.x() * (zoom - 1)) + zoom * 298 - s_outputSize.width() - 0.5;
+    QVERIFY2(std::abs(beneath.x - expected) < 0.6, qPrintable(QStringLiteral("window beneath at %1 on the 2D output, expected %2 with no eye shift").arg(beneath.x).arg(expected)));
+    QVERIFY2(std::abs(beneath.width - 16 * zoom) <= 1, qPrintable(QStringLiteral("width %1").arg(beneath.width)));
+}
+
+void ZoomMagnifierStereoTest::testZoomStereoOutputBesideTwoDimensional_data()
+{
+    QTest::addColumn<qreal>("zoom");
+    QTest::newRow("2x") << 2.0;
+    QTest::newRow("4x") << 4.0;
+}
+
+void ZoomMagnifierStereoTest::testZoomStereoOutputBesideTwoDimensional()
+{
+    // the other way: the pointer on the 2D output, the zoom shows part of the 2D output's area on the 3D one; a window on both
+    // outputs is one window at its level there, as on the 3D output at 1x, both its parts moved alike in each eye
+    QFETCH(qreal, zoom);
+    twoOutputs();
+    QVERIFY(!QTest::currentTestFailed());
+    ZoomScene scene;
+    createTwoOutputScene(scene, QRect(300, 100, 40, 40));
+    pointerTo(QPointF(380, 120));
+    loadEffect(QStringLiteral("zoom"));
+    zoomTo(zoom);
+    const auto image = capture(firstOutput());
+    QVERIFY(image);
+    const auto beneath = pairOf(*image, Colour::Green);
+    QVERIFY(beneath);
+    const qreal rounding = zoom / 2 + 0.5;
+    QVERIFY2(std::abs(beneath->parallax() - s_layer) <= rounding, qPrintable(QStringLiteral("window beneath %1, expected %2").arg(beneath->parallax()).arg(s_layer)));
+    // one picture in each eye, as wide as the window enlarged: no part of it left at another level
+    QVERIFY2(std::abs(beneath->left.width - 40 * zoom) <= 1 && std::abs(beneath->right.width - 40 * zoom) <= 1,
+             qPrintable(QStringLiteral("widths %1 and %2, expected %3").arg(beneath->left.width).arg(beneath->right.width).arg(40 * zoom)));
+    QVERIFY2(std::abs(beneath->left.y - beneath->right.y) < 0.5, "the eyes differ in height");
 }
 
 // the magnifier's scene: the grey backdrop, a green window a layer behind the screen (or the blue active window) under the pointer,
