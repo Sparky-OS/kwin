@@ -295,13 +295,11 @@ void ZoomEffect::prePaintScreen(ScreenPrePaintData &data)
     effects->prePaintScreen(data);
 }
 
-ZoomEffect::OffscreenData *ZoomEffect::ensureOffscreenData(const RenderTarget &renderTarget, const RenderViewport &viewport, LogicalOutput *screen)
+ZoomEffect::OffscreenData *ZoomEffect::ensureOffscreenData(std::map<LogicalOutput *, OffscreenData> &store, const RenderTarget &renderTarget, const RectF &renderRect, const QSize &nativeSize, LogicalOutput *screen)
 {
-    const QSize nativeSize = viewport.deviceSize();
-
     // TODO this should be per view, rather than per logical screen.
-    OffscreenData &data = m_offscreenData[screen];
-    data.viewport = viewport.renderRect();
+    OffscreenData &data = store[screen];
+    data.viewport = renderRect;
     data.color = renderTarget.colorDescription();
 
     const GLenum textureFormat = renderTarget.colorDescription() == ColorDescription::sRGB ? GL_RGBA8 : GL_RGBA16F;
@@ -344,9 +342,40 @@ GLShader *ZoomEffect::shaderForZoom(double zoom)
     return ShaderManager::instance()->shader(ShaderTrait::MapTexture | ShaderTrait::TransformColorspace);
 }
 
+// The scene drawn offscreen for a pass of @a viewport: on an eye of a stereo output the same eye, and as it is enlarged
+// m_zoom times afterwards, its depth is drawn m_zoom times closer, so that every level is as far apart at the output as
+// at 1x; on a 2D output no eye at all
+static void setEyeOf(RenderViewport &offscreenViewport, const RenderViewport &viewport, qreal zoom)
+{
+    if (viewport.stereoEye() != StereoEye::None) {
+        offscreenViewport.setStereo(viewport.stereoEye(), viewport.stereoDepthScale());
+        offscreenViewport.setStereoMagnification(viewport.stereoMagnification() * zoom);
+    }
+}
+
+// Another screen's area as the pass of @a viewport sees it, drawn again in this pass: the picture that screen drew in its
+// own pass holds another eye than this pass draws (a 3D output's eye seen on a 2D output beside it, a 2D output's flat
+// picture seen on a 3D one, the other eye of another 3D output), and every window on this output is at the level this
+// output gives it, with no eye shift on a 2D output
+ZoomEffect::OffscreenData *ZoomEffect::paintOtherScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int mask, LogicalOutput *screen, const RectF &area)
+{
+    OffscreenData *data = ensureOffscreenData(m_otherEyeData, renderTarget, area, area.scaled(viewport.scale()).rounded().size(), screen);
+    if (!data) {
+        return nullptr;
+    }
+    RenderTarget otherRenderTarget(data->framebuffer.get(), renderTarget.colorDescription());
+    RenderViewport otherViewport(area, viewport.scale(), otherRenderTarget, QPoint());
+    setEyeOf(otherViewport, viewport, m_zoom);
+    GLFramebuffer::pushFramebuffer(data->framebuffer.get());
+    effects->paintScreen(otherRenderTarget, otherViewport, mask, Region::infinite(), screen);
+    GLFramebuffer::popFramebuffer();
+    data->eye = viewport.stereoEye();
+    return data;
+}
+
 void ZoomEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int mask, const Region &deviceRegion, LogicalOutput *screen)
 {
-    OffscreenData *offscreenData = ensureOffscreenData(renderTarget, viewport, screen);
+    OffscreenData *offscreenData = ensureOffscreenData(m_offscreenData, renderTarget, viewport.renderRect(), viewport.deviceSize(), screen);
     if (!offscreenData) {
         return;
     }
@@ -354,17 +383,29 @@ void ZoomEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewp
     // Render the scene in an offscreen texture and then upscale it.
     RenderTarget offscreenRenderTarget(offscreenData->framebuffer.get(), renderTarget.colorDescription());
     RenderViewport offscreenViewport(viewport.renderRect(), viewport.scale(), offscreenRenderTarget, QPoint());
-    if (viewport.stereoEye() != StereoEye::None) {
-        // an eye of a stereo output: the scene drawn offscreen is the same eye, and as it is enlarged m_zoom times
-        // below, its depth is drawn m_zoom times closer, so that every level is as far apart at the output as at 1x
-        offscreenViewport.setStereo(viewport.stereoEye(), viewport.stereoDepthScale());
-        offscreenViewport.setStereoMagnification(viewport.stereoMagnification() * m_zoom);
-    }
+    setEyeOf(offscreenViewport, viewport, m_zoom);
     GLFramebuffer::pushFramebuffer(offscreenData->framebuffer.get());
     effects->paintScreen(offscreenRenderTarget, offscreenViewport, mask, deviceRegion, screen);
     GLFramebuffer::popFramebuffer();
+    offscreenData->eye = viewport.stereoEye();
 
     const auto scale = viewport.scale();
+
+    // The other screens' pictures show where the zoom moves them; one drawn for another eye than this pass's is drawn
+    // again here wherever this output shows part of it. Where every output is 2D the eyes agree and nothing changes.
+    std::map<LogicalOutput *, OffscreenData *> pictures;
+    for (auto &[other, offscreen] : m_offscreenData) {
+        pictures[other] = &offscreen;
+        if (other == screen || offscreen.eye == viewport.stereoEye()) {
+            continue;
+        }
+        const RectF shown(m_xTranslation + m_zoom * offscreen.viewport.x(), m_yTranslation + m_zoom * offscreen.viewport.y(),
+                          m_zoom * offscreen.viewport.width(), m_zoom * offscreen.viewport.height());
+        if (!shown.intersects(viewport.renderRect())) {
+            continue;
+        }
+        pictures[other] = paintOtherScreen(renderTarget, viewport, mask, other, offscreen.viewport);
+    }
 
     // Render transformed offscreen texture.
     glClearColor(0.0, 0.0, 0.0, 0.0);
@@ -373,18 +414,21 @@ void ZoomEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewp
     GLShader *shader = shaderForZoom(m_zoom);
     ShaderManager::instance()->pushShader(shader);
     shader->setUniform("zoomLevel", this->m_zoom);
-    for (auto &[screen, offscreen] : m_offscreenData) {
+    for (auto &[screen, offscreen] : pictures) {
+        if (!offscreen) {
+            continue;
+        }
         QMatrix4x4 matrix;
         matrix.translate(m_xTranslation * scale, m_yTranslation * scale);
         matrix.scale(m_zoom, m_zoom);
-        matrix.translate(offscreen.viewport.x() * scale, offscreen.viewport.y() * scale);
+        matrix.translate(offscreen->viewport.x() * scale, offscreen->viewport.y() * scale);
 
         shader->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, viewport.projectionMatrix() * matrix);
-        shader->setUniform(GLShader::IntUniform::TextureWidth, offscreen.texture->width());
-        shader->setUniform(GLShader::IntUniform::TextureHeight, offscreen.texture->height());
-        shader->setColorspaceUniforms(offscreen.color, renderTarget.colorDescription(), RenderingIntent::Perceptual);
+        shader->setUniform(GLShader::IntUniform::TextureWidth, offscreen->texture->width());
+        shader->setUniform(GLShader::IntUniform::TextureHeight, offscreen->texture->height());
+        shader->setColorspaceUniforms(offscreen->color, renderTarget.colorDescription(), RenderingIntent::Perceptual);
 
-        offscreen.texture->render(offscreen.viewport.size() * scale);
+        offscreen->texture->render(offscreen->viewport.size() * scale);
     }
     ShaderManager::instance()->popShader();
 }
@@ -524,6 +568,10 @@ void ZoomEffect::slotScreenRemoved(LogicalOutput *screen)
     if (auto it = m_offscreenData.find(screen); it != m_offscreenData.end()) {
         effects->makeOpenGLContextCurrent();
         m_offscreenData.erase(it);
+    }
+    if (auto it = m_otherEyeData.find(screen); it != m_otherEyeData.end()) {
+        effects->makeOpenGLContextCurrent();
+        m_otherEyeData.erase(it);
     }
 }
 

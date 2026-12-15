@@ -89,13 +89,16 @@ private:
         std::unique_ptr<GLFramebuffer> framebuffer;
         RectF viewport;
         std::shared_ptr<ColorDescription> color = ColorDescription::sRGB;
+        // the eye of a stereo output its picture was drawn for, none on a 2D output
+        StereoEye eye = StereoEye::None;
     };
 
     void moveZoom(int x, int y);
     bool screenExistsAt(const QPoint &point) const;
     void realtimeZoom(double delta);
 
-    OffscreenData *ensureOffscreenData(const RenderTarget &renderTarget, const RenderViewport &viewport, LogicalOutput *screen);
+    OffscreenData *ensureOffscreenData(std::map<LogicalOutput *, OffscreenData> &store, const RenderTarget &renderTarget, const RectF &renderRect, const QSize &nativeSize, LogicalOutput *screen);
+    OffscreenData *paintOtherScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int mask, LogicalOutput *screen, const RectF &area);
 
     GLShader *shaderForZoom(double zoom);
     void trackTextCaret();
@@ -118,6 +121,8 @@ private:
     double m_moveFactor = 20.0;
     AnimationClock m_clock;
     std::map<LogicalOutput *, OffscreenData> m_offscreenData;
+    // another screen's area drawn again in a pass whose eye that screen's own picture does not show
+    std::map<LogicalOutput *, OffscreenData> m_otherEyeData;
     std::unique_ptr<GLShader> m_upscalerShader;
     std::unique_ptr<GLShader> m_pixelGridShader;
     double m_pixelGridZoom;
